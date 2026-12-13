@@ -174,7 +174,6 @@ function renderLanding() {
           <span class="hero-note">10 short lessons · signed acknowledgments · 25-question assessment</span>
         </div>
       </div>
-      <span class="photo-credit" id="photo-credit" hidden>Grand Teton National Park, Wyoming</span>
     </section>
     <section class="how">
       <div class="how-inner">
@@ -196,7 +195,7 @@ function renderLanding() {
   bg.appendChild($('#teton-svg').content.cloneNode(true));
   $('#trees', bg).innerHTML = treeline();
   const img = new Image();
-  img.onload = () => { $('#hero')?.classList.add('has-photo'); $('#photo-credit')?.removeAttribute('hidden'); };
+  img.onload = () => { $('#hero')?.classList.add('has-photo'); };
   img.src = 'img/teton.jpg';
 }
 
