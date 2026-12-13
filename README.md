@@ -37,6 +37,11 @@ npm run deploy
 ```
 To mount it inside the main Granite Financial site, add a Worker route (e.g. `granitefinancial.com/academy/*`) or link to it from the main navigation.
 
+## Who gets the emails
+- Each agent's **upline** gets that agent's completion report automatically.
+- **The business owner (your client)** can get a hidden copy (BCC) of every report. Add their address in the dashboard under **Settings → Send a copy of every completion report to**. You can change it any time without redeploying.
+- `MAIL_FROM` is the sender address. It must be on a domain verified in your Resend account.
+
 ## Landing photo
 The hero uses an illustrated Grand Teton range by default. Add a licensed photo at **`public/img/teton.jpg`** and it replaces the illustration automatically.
 

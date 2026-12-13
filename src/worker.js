@@ -193,9 +193,9 @@ ${row('Report access', `<a href="${origin}/admin.html#agent=${esc(agent.id)}" st
   return { subject: `Granite Financial — The Granite Standard Completion: ${agent.name}`, html, text };
 }
 
-async function sendEmail(env, to, report) {
+async function sendEmail(env, to, report, copyTo = []) {
   if (env.MAIL_MODE === 'log') {
-    console.log('[MAIL_MODE=log] would send to', to, report.subject);
+    console.log('[MAIL_MODE=log] would send to', to, 'bcc', copyTo, report.subject);
     return { ok: true, id: `log-${rid(6)}`, provider: 'log' };
   }
   if (!env.RESEND_API_KEY || !env.MAIL_FROM) {
@@ -207,7 +207,7 @@ async function sendEmail(env, to, report) {
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         from: env.MAIL_FROM, to: [to], subject: report.subject, html: report.html, text: report.text,
-        ...(env.MAIL_BCC ? { bcc: [env.MAIL_BCC] } : {})
+        ...(copyTo.length ? { bcc: copyTo } : {})
       })
     });
     const data = await res.json().catch(() => ({}));
@@ -222,8 +222,9 @@ async function deliver(env, agent, origin, actor) {
   const content = await getContent(env);
   const settings = await getSettings(env);
   const report = buildReport(agent, content, settings, origin);
-  const result = await sendEmail(env, agent.upline.email, report);
-  const d = { at: now(), to: agent.upline.email, status: result.ok ? 'sent' : 'failed', error: result.error || null, providerId: result.id || null, by: actor };
+  const copyTo = [...new Set([...(settings.reportCopyTo || []), ...(env.MAIL_BCC ? [env.MAIL_BCC] : [])].map(normEmail).filter((e) => emailOk(e) && e !== agent.upline.email))];
+  const result = await sendEmail(env, agent.upline.email, report, copyTo);
+  const d = { at: now(), to: agent.upline.email, copyTo, status: result.ok ? 'sent' : 'failed', error: result.error || null, providerId: result.id || null, by: actor };
   agent.upline.deliveries = agent.upline.deliveries || [];
   agent.upline.deliveries.push(d);
   if (result.ok && !agent.completedAt) agent.completedAt = d.at;
@@ -625,6 +626,7 @@ async function handleAdmin(req, env, url) {
     const dir = Array.isArray(s.uplineDirectory) ? s.uplineDirectory.map((u) => ({ name: clean(u.name, 120), email: normEmail(u.email) })).filter((u) => emailOk(u.email)) : [];
     const next = {
       uplineDirectory: dir, requireDirectory: !!s.requireDirectory,
+      reportCopyTo: (Array.isArray(s.reportCopyTo) ? s.reportCopyTo : []).map(normEmail).filter(emailOk).slice(0, 10),
       minActiveSecondsPerLesson: Math.max(0, Math.min(3600, Number(s.minActiveSecondsPerLesson) || 0)),
       rapidContinueSeconds: Math.max(0, Math.min(60, Number(s.rapidContinueSeconds) || 0)),
       idleTimeoutSeconds: Math.max(15, Math.min(900, Number(s.idleTimeoutSeconds) || 60))

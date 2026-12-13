@@ -139,7 +139,7 @@ async function renderAgent(id) {
         ${(a.attempts || []).map((x, i) => `<tr><td>${i + 1}</td><td>${when(x.at)}</td><td>${x.score}/${x.total} ${x.score === x.total ? '<span class="badge ok">Pass</span>' : ''}</td><td class="mini">${x.answers.filter((r) => !r.correct).map((r) => r.id).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="mini">No attempts yet.</td></tr>'}
       </tbody></table></div></div>
       <div><h3 style="margin:0 0 10px">Upline report delivery</h3><div class="tbl-wrap"><table class="data"><thead><tr><th>When</th><th>To</th><th>Status</th></tr></thead><tbody>
-        ${deliveries.map((d) => `<tr><td>${when(d.at)}<div class="mini">by ${esc(d.by)}</div></td><td>${esc(d.to)}${a.upline?.verified ? ' <span class="badge ok">verified</span>' : ''}</td><td>${d.status === 'sent' ? '<span class="badge ok">Sent</span>' : `<span class="badge bad">Failed</span><div class="mini">${esc(d.error)}</div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="mini">Not requested yet.</td></tr>'}
+        ${deliveries.map((d) => `<tr><td>${when(d.at)}<div class="mini">by ${esc(d.by)}</div></td><td>${esc(d.to)}${a.upline?.verified ? ' <span class="badge ok">verified</span>' : ''}${d.copyTo?.length ? `<div class="mini">copy: ${esc(d.copyTo.join(', '))}</div>` : ''}</td><td>${d.status === 'sent' ? '<span class="badge ok">Sent</span>' : `<span class="badge bad">Failed</span><div class="mini">${esc(d.error)}</div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="mini">Not requested yet.</td></tr>'}
       </tbody></table></div></div>
     </div>
     <h3 style="margin:20px 0 10px">Audit trail</h3>
@@ -217,6 +217,8 @@ async function renderSettings() {
   frame('settings', `
     <div class="toolbar"><h2>Settings</h2></div>
     <form id="sf">
+    <div class="card"><h3>Send a copy of every completion report to</h3><p>One email per line. These addresses receive every upline report as a hidden copy (BCC), e.g. the business owner.</p>
+      <textarea class="code" name="copy" style="min-height:80px;margin-top:10px">${esc((s.reportCopyTo || []).join('\n'))}</textarea></div>
     <div class="two">
       <div class="card"><h3>Approved upline directory</h3><p>One per line: <code>Name, email</code>. When an agent’s upline email matches, the report shows it as verified.</p>
         <textarea class="code" name="dir" style="min-height:220px;margin-top:10px">${esc(s.uplineDirectory.map((u) => `${u.name}, ${u.email}`).join('\n'))}</textarea>
@@ -231,7 +233,7 @@ async function renderSettings() {
     e.preventDefault();
     const f = e.target;
     const dir = f.dir.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.lastIndexOf(','); return { name: l.slice(0, i).trim(), email: l.slice(i + 1).trim() }; });
-    await api('/settings', { method: 'PUT', body: { settings: { uplineDirectory: dir, requireDirectory: f.req.checked, minActiveSecondsPerLesson: f.minA.value, rapidContinueSeconds: f.rapid.value, idleTimeoutSeconds: f.idle.value } } });
+    await api('/settings', { method: 'PUT', body: { settings: { reportCopyTo: f.copy.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean), uplineDirectory: dir, requireDirectory: f.req.checked, minActiveSecondsPerLesson: f.minA.value, rapidContinueSeconds: f.rapid.value, idleTimeoutSeconds: f.idle.value } } });
     toast('Settings saved'); renderSettings();
   };
 }

@@ -313,6 +313,8 @@ export const DEFAULT_SETTINGS = {
   // email must match an entry here before results can be sent.
   uplineDirectory: [],
   requireDirectory: false,
+  // Every completion report is also sent (BCC) to these addresses, e.g. the business owner.
+  reportCopyTo: [],
   // Engagement review thresholds (review indicators only, never proof of anything).
   minActiveSecondsPerLesson: 45,
   rapidContinueSeconds: 3,
