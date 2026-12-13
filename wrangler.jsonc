@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "granite-standard",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "kv_namespaces": [
+    // Create with: npx wrangler kv namespace create DB   — then paste the id here.
+    { "binding": "DB", "id": "REPLACE_WITH_KV_NAMESPACE_ID" }
+  ],
+  "vars": {
+    // Sender for upline reports, e.g. "Granite Financial <academy@yourdomain.com>"
+    "MAIL_FROM": ""
+  }
+  // Secrets (set with `npx wrangler secret put NAME`): ADMIN_PASSWORD, RESEND_API_KEY
+}

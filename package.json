@@ -1,0 +1,24 @@
+{
+  "name": "granite-standard",
+  "version": "1.0.0",
+  "description": "Granite Financial \u2014 The Granite Standard agent academy",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leozhu12/Wesbite-Project.git"
+  },
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/leozhu12/Wesbite-Project/issues"
+  },
+  "homepage": "https://github.com/leozhu12/Wesbite-Project#readme",
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  },
+  "private": true,
+  "type": "module"
+}
