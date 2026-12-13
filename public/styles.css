@@ -55,6 +55,9 @@ button { font: inherit; cursor: pointer; }
 .hero-bg { position: absolute; inset: 0; z-index: -2; background: url('img/teton.jpg') center 40% / cover no-repeat, linear-gradient(180deg, #0b1b33 0%, #24406a 46%, #b9767b 74%, #e9c4a4 100%); }
 .hero-bg svg { position: absolute; inset: auto 0 0 0; width: 100%; height: 78%; }
 .hero.has-photo .hero-bg svg { display: none; }
+.hero-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 40%; opacity: 0; transition: opacity 1.2s ease; }
+.hero-video.on { opacity: 1; }
+@media (max-width: 700px) { .hero-bg, .hero-video { background-position: 68% 40%; object-position: 68% 40%; } }
 .hero::after { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(8, 20, 42, .78) 0%, rgba(8, 20, 42, .35) 48%, rgba(8, 20, 42, 0) 70%), linear-gradient(180deg, rgba(8, 20, 42, .55) 0%, rgba(8, 20, 42, 0) 35%, rgba(8, 20, 42, .2) 70%, rgba(8, 20, 42, .95) 100%); }
 .topbar { display: flex; align-items: center; justify-content: space-between; padding: 26px clamp(20px, 5vw, 64px); }
 .brand { display: flex; align-items: center; gap: 12px; color: #fff; text-decoration: none; }

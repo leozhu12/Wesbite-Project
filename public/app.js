@@ -195,7 +195,19 @@ function renderLanding() {
   bg.appendChild($('#teton-svg').content.cloneNode(true));
   $('#trees', bg).innerHTML = treeline();
   const img = new Image();
-  img.onload = () => { $('#hero')?.classList.add('has-photo'); };
+  img.onload = () => {
+    $('#hero')?.classList.add('has-photo');
+    // Animated loop over the still, unless the visitor prefers less motion or is saving data.
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches || navigator.connection?.saveData;
+    if (calm || !bg.isConnected) return;
+    const v = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, autoplay: true, preload: 'auto', className: 'hero-video' });
+    v.setAttribute('aria-hidden', 'true');
+    v.src = 'img/hero.mp4';
+    v.addEventListener('playing', () => v.classList.add('on'), { once: true });
+    v.addEventListener('error', () => v.remove(), { once: true });
+    bg.appendChild(v);
+    v.play?.().catch(() => {});
+  };
   img.src = 'img/teton.jpg';
 }
 
