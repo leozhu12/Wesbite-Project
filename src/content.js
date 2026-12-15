@@ -309,6 +309,8 @@ export const DEFAULT_CONTENT = {
 };
 
 export const DEFAULT_SETTINGS = {
+  // Site passcode agents enter before anything else. Empty = use the SITE_PASSCODE secret (or no gate).
+  sitePasscode: '',
   // Approved upline directory. When requireDirectory is true, the agent's upline
   // email must match an entry here before results can be sent.
   uplineDirectory: [],

@@ -213,10 +213,12 @@ async function renderContent() {
 }
 
 async function renderSettings() {
-  const { settings: s } = await api('/settings');
+  const { settings: s, envPasscode } = await api('/settings');
   frame('settings', `
     <div class="toolbar"><h2>Settings</h2></div>
     <form id="sf">
+    <div class="card"><h3>Site passcode</h3><p>Agents enter this before they can see anything, the same way leaders hand out a passcode today. Changing it signs everyone out of the passcode screen; they enter the new one once.</p>
+      <input class="input" name="pass" value="${esc(s.sitePasscode || '')}" autocomplete="off" style="max-width:320px;margin-top:10px" placeholder="${envPasscode ? 'Using the SITE_PASSCODE secret' : 'No passcode — the academy is open'}"></div>
     <div class="card"><h3>Send a copy of every completion report to</h3><p>One email per line. These addresses receive every upline report as a hidden copy (BCC), e.g. the business owner.</p>
       <textarea class="code" name="copy" style="min-height:80px;margin-top:10px">${esc((s.reportCopyTo || []).join('\n'))}</textarea></div>
     <div class="two">
@@ -233,7 +235,7 @@ async function renderSettings() {
     e.preventDefault();
     const f = e.target;
     const dir = f.dir.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.lastIndexOf(','); return { name: l.slice(0, i).trim(), email: l.slice(i + 1).trim() }; });
-    await api('/settings', { method: 'PUT', body: { settings: { reportCopyTo: f.copy.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean), uplineDirectory: dir, requireDirectory: f.req.checked, minActiveSecondsPerLesson: f.minA.value, rapidContinueSeconds: f.rapid.value, idleTimeoutSeconds: f.idle.value } } });
+    await api('/settings', { method: 'PUT', body: { settings: { sitePasscode: f.pass.value.trim(), reportCopyTo: f.copy.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean), uplineDirectory: dir, requireDirectory: f.req.checked, minActiveSecondsPerLesson: f.minA.value, rapidContinueSeconds: f.rapid.value, idleTimeoutSeconds: f.idle.value } } });
     toast('Settings saved'); renderSettings();
   };
 }

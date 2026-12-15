@@ -2,3 +2,4 @@ ADMIN_PASSWORD=change-me
 # MAIL_MODE=log records emails as sent without sending (local testing only)
 MAIL_MODE=log
 # RESEND_API_KEY=re_xxx
+SITE_PASSCODE=granite

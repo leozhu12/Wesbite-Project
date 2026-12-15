@@ -89,6 +89,15 @@ button { font: inherit; cursor: pointer; }
 .site-foot { background: var(--navy-950); color: #9fb0c8; font-size: 13px; padding: 28px clamp(20px, 5vw, 64px); display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .site-foot a { color: #c9d5e6; }
 
+/* ---------- passcode gate ---------- */
+.gate { position: relative; min-height: 100vh; display: grid; place-items: center; padding: 20px; background: var(--navy-900); isolation: isolate; }
+.gate-bg { position: absolute; inset: 0; z-index: -1; background: linear-gradient(rgba(8, 20, 42, .72), rgba(8, 20, 42, .88)), url('img/teton.jpg') center 40% / cover no-repeat, var(--navy-900); filter: blur(2px); transform: scale(1.02); }
+.gate-card { background: #fff; border-radius: 14px; width: 100%; max-width: 360px; padding: 30px 28px 26px; text-align: center; box-shadow: 0 30px 80px rgba(0, 0, 0, .4); }
+.gate-card .brand-mark { width: 44px; height: 44px; margin: 0 auto 12px; display: block; }
+.gate-card h1 { font-family: var(--display); font-size: 1.35em; margin: 0 0 6px; color: var(--navy-900); letter-spacing: -.01em; }
+.gate-card p { color: var(--muted); font-size: .9em; margin: 0 0 18px; }
+.gate-card .input { margin-bottom: 10px; text-align: center; }
+
 /* ---------- modal ---------- */
 .modal-back { position: fixed; inset: 0; background: rgba(8, 20, 42, .72); backdrop-filter: blur(3px); display: grid; place-items: center; padding: 20px; z-index: 50; }
 .modal { background: #fff; color: var(--text); border-radius: 14px; width: 100%; max-width: 440px; padding: 30px; box-shadow: 0 30px 80px rgba(0, 0, 0, .35); max-height: calc(100vh - 40px); overflow: auto; }

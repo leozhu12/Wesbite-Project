@@ -238,10 +238,40 @@ async function deliver(env, agent, origin, actor) {
 }
 
 // ---------- agent API ----------
+// ---------- site passcode gate ----------
+// The passcode leaders hand out. Set in the dashboard (Settings) or with the SITE_PASSCODE secret.
+// When neither is set, the academy is open.
+async function gatePasscode(env) {
+  const s = await getSettings(env);
+  return s.sitePasscode || env.SITE_PASSCODE || '';
+}
+const gateToken = (passcode) => sha256(`granite-gate:${passcode}`);
+async function gateOk(req, env) {
+  const pass = await gatePasscode(env);
+  if (!pass) return true;
+  return safeEqual(req.headers.get('x-gate') || '', await gateToken(pass));
+}
+
 async function handleApi(req, env, url) {
   const path = url.pathname.replace(/^\/api/, '');
   const method = req.method;
   const origin = env.PUBLIC_ORIGIN || url.origin;
+
+  if (path === '/gate' && method === 'POST') {
+    const pass = await gatePasscode(env);
+    if (!pass) return json({ token: '' });
+    const ip = req.headers.get('cf-connecting-ip') || 'local';
+    const key = `gatefail:${await sha256(ip)}`;
+    const fails = Number(await env.DB.get(key)) || 0;
+    if (fails >= 10) return err(429, 'Too many attempts. Wait 15 minutes and try again.');
+    const b = await body(req);
+    if (!safeEqual(await sha256(String(b.passcode || '').trim()), await sha256(pass))) {
+      await env.DB.put(key, String(fails + 1), { expirationTtl: 900 });
+      return err(401, 'That passcode is not correct. Check with your leader.');
+    }
+    return json({ token: await gateToken(pass) });
+  }
+  if (!(await gateOk(req, env))) return err(403, 'Enter the passcode from your leader to continue.', { gate: true });
 
   if (path === '/content' && method === 'GET') {
     const c = await getContent(env);
@@ -619,20 +649,21 @@ async function handleAdmin(req, env, url) {
     return json({ ok: true });
   }
 
-  if (path === '/settings' && method === 'GET') return json({ settings });
+  if (path === '/settings' && method === 'GET') return json({ settings, envPasscode: !!env.SITE_PASSCODE });
   if (path === '/settings' && method === 'PUT') {
     const b = await body(req);
     const s = b.settings || {};
     const dir = Array.isArray(s.uplineDirectory) ? s.uplineDirectory.map((u) => ({ name: clean(u.name, 120), email: normEmail(u.email) })).filter((u) => emailOk(u.email)) : [];
     const next = {
       uplineDirectory: dir, requireDirectory: !!s.requireDirectory,
+      sitePasscode: clean(s.sitePasscode, 64),
       reportCopyTo: (Array.isArray(s.reportCopyTo) ? s.reportCopyTo : []).map(normEmail).filter(emailOk).slice(0, 10),
       minActiveSecondsPerLesson: Math.max(0, Math.min(3600, Number(s.minActiveSecondsPerLesson) || 0)),
       rapidContinueSeconds: Math.max(0, Math.min(60, Number(s.rapidContinueSeconds) || 0)),
       idleTimeoutSeconds: Math.max(15, Math.min(900, Number(s.idleTimeoutSeconds) || 60))
     };
     await env.DB.put('settings', JSON.stringify(next));
-    await audit(env, 'admin', 'settings_updated', { directorySize: dir.length, requireDirectory: next.requireDirectory });
+    await audit(env, 'admin', 'settings_updated', { directorySize: dir.length, requireDirectory: next.requireDirectory, passcodeChanged: next.sitePasscode !== settings.sitePasscode });
     return json({ settings: next });
   }
 

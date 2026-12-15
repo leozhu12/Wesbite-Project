@@ -16,10 +16,11 @@ const S = {
 async function api(path, { method = 'GET', body, keepalive } = {}) {
   const res = await fetch(`/api${path}`, {
     method, keepalive,
-    headers: { 'content-type': 'application/json', ...(S.token ? { authorization: `Bearer ${S.token}` } : {}) },
+    headers: { 'content-type': 'application/json', 'x-gate': localStorage.getItem('gs_gate') || '', ...(S.token ? { authorization: `Bearer ${S.token}` } : {}) },
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await res.json().catch(() => ({ error: 'Unexpected server response.' }));
+  if (res.status === 403 && data.gate) { localStorage.removeItem('gs_gate'); renderGate(); throw Object.assign(new Error(data.error), { status: 403, data }); }
   if (res.status === 401 && S.token && !path.startsWith('/login')) { signOutLocal(); }
   if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed'), { status: res.status, data });
   if (data.agent) S.agent = data.agent;
@@ -753,14 +754,46 @@ document.addEventListener('click', (e) => {
 });
 addEventListener('hashchange', render);
 
-(async function boot() {
+// ---------- passcode gate ----------
+function renderGate() {
+  app.innerHTML = `
+  <div class="gate">
+    <div class="gate-bg" aria-hidden="true"></div>
+    <form class="gate-card" id="gate" novalidate>
+      ${markSvg}
+      <h1>Granite Financial</h1>
+      <p>Enter the passcode from your leader to continue.</p>
+      <label class="sr-only" for="gate-pass">Passcode</label>
+      <input class="input" id="gate-pass" name="passcode" type="password" placeholder="Passcode" autocomplete="off" autofocus>
+      <div class="form-error" hidden></div>
+      <button class="btn btn-dark btn-block" type="submit">Continue</button>
+    </form>
+  </div>`;
+  const f = $('#gate');
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const eb = $('.form-error', f), btn = $('button', f);
+    eb.hidden = true; btn.disabled = true;
+    try {
+      const r = await fetch('/api/gate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ passcode: f.passcode.value }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || 'Something went wrong.');
+      localStorage.setItem('gs_gate', d.token);
+      boot();
+    } catch (er) { eb.textContent = er.message; eb.hidden = false; btn.disabled = false; f.passcode.select(); }
+  };
+}
+
+async function boot() {
   if (localStorage.getItem('gs_large')) document.documentElement.classList.add('large');
   try {
-    S.content = await (await fetch('/api/content')).json();
-    if (S.token) { try { await api('/me'); } catch { signOutLocal(); } }
-  } catch {
+    S.content = await api('/content');
+    if (S.token) { try { await api('/me'); } catch (e) { if (e.data?.gate) return; signOutLocal(); } }
+  } catch (e) {
+    if (e.data?.gate) return; // passcode screen is showing
     app.innerHTML = '<div class="center-load">The academy is temporarily unavailable. Please refresh in a moment.</div>';
     return;
   }
   render();
-})();
+}
+boot();

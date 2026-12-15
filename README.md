@@ -37,6 +37,20 @@ npm run deploy
 ```
 To mount it inside the main Granite Financial site, add a Worker route (e.g. `granitefinancial.com/academy/*`) or link to it from the main navigation.
 
+## Site passcode
+
+Like the Vault Academy cover screen, nothing loads until a visitor enters the
+passcode their leader gave them. Set it either way:
+
+- **Dashboard:** Leadership dashboard → Settings → *Site passcode* (takes effect
+  immediately; changing it sends everyone back to the passcode screen once).
+- **Secret:** `npx wrangler secret put SITE_PASSCODE` (used when the dashboard
+  field is blank).
+
+Leave both empty to turn the cover off. Wrong guesses are rate-limited
+(10 per 15 minutes per visitor). The leadership dashboard has its own password
+and is not behind the passcode. Local dev uses `granite` (see `.dev.vars.example`).
+
 ## Who gets the emails
 - Each agent's **upline** gets that agent's completion report automatically.
 - **The business owner (your client)** can get a hidden copy (BCC) of every report. Add their address in the dashboard under **Settings → Send a copy of every completion report to**. You can change it any time without redeploying.
