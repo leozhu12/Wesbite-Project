@@ -5,6 +5,8 @@
   "compatibility_date": "2026-11-01",
   // Serve the site on <name>.<account>.workers.dev (add a custom domain later in the dashboard).
   "workers_dev": true,
+  // Keep variables added in the Cloudflare dashboard when a Git build deploys.
+  "keep_vars": true,
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "kv_namespaces": [
     // Create with: npx wrangler kv namespace create DB   — then paste the id here.
