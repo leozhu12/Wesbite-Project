@@ -35,6 +35,12 @@ npx wrangler secret put RESEND_API_KEY
 # set MAIL_FROM in wrangler.jsonc, e.g. "Granite Financial <academy@yourdomain.com>"
 npm run deploy
 ```
+**Or deploy from GitHub (Cloudflare Workers Builds):** Workers & Pages → Create → Connect GitHub → this repo.
+Project name `granite-standard`, build command empty, deploy command `npx wrangler deploy`, production branch `main`.
+Every push to `main` then rebuilds the site. Add `ADMIN_PASSWORD`, `RESEND_API_KEY` (and optionally `SITE_PASSCODE`)
+under the Worker's **Settings → Variables and secrets** as type *Secret*. If builds fail within seconds, check
+**Settings → Builds → API token** points at a valid token.
+
 To mount it inside the main Granite Financial site, add a Worker route (e.g. `granitefinancial.com/academy/*`) or link to it from the main navigation.
 
 ## Site passcode
