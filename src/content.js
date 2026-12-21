@@ -3,11 +3,11 @@
 // (supplied November 13, 2026). Admins can override all of this from the
 // admin CMS; the override is stored in KV and bumps the course version.
 
-const DISCORD = 'https://discord.gg/28vJF5uE';
+const DISCORD = 'https://discord.gg/ky3gV8Y8ZC';
 const TOOLKIT = 'https://myunitrust.com/insurance_toolkit';
 
 export const DEFAULT_CONTENT = {
-  version: '2026.11.13-1',
+  version: '2026.12.21-1',
   links: { discord: DISCORD, toolkit: TOOLKIT },
   lessons: [
     {
