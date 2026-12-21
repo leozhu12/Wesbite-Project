@@ -4,6 +4,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const root = $('#admin');
 let token = sessionStorage.getItem('gs_admin');
 let alertCount = 0;
+let me = null; // { role, who, name, perms }
+const can = (p) => !!me?.perms?.includes(p);
+const ROLE_LABEL = { owner: 'Owner', manager: 'Manager', viewer: 'Viewer' };
 
 const fmtDur = (ms) => {
   const s = Math.round((ms || 0) / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
@@ -16,7 +19,7 @@ async function api(path, { method = 'GET', body, raw } = {}) {
     method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: body ? JSON.stringify(body) : undefined
   });
-  if (res.status === 401 && path !== '/login') { token = null; sessionStorage.removeItem('gs_admin'); route(); throw new Error('Session expired'); }
+  if (res.status === 401 && path !== '/login') { token = null; me = null; sessionStorage.removeItem('gs_admin'); route(); throw new Error('Session expired'); }
   if (raw) { if (!res.ok) throw new Error('Request failed'); return res; }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Request failed');
@@ -39,26 +42,27 @@ function frame(tab, inner) {
   <header class="admin-top">
     <a class="brand" href="#agents"><span class="brand-name">GRANITE FINANCIAL<small>LEADERSHIP DASHBOARD</small></span></a>
     <nav class="atabs">
-      ${[['agents', 'Agents'], ['alerts', 'Delivery alerts'], ['audit', 'Audit trail'], ['content', 'Course CMS'], ['settings', 'Settings']]
+      ${[['agents', 'Agents'], ['alerts', 'Delivery alerts'], ['audit', 'Audit trail'], ...(can('manage') ? [['content', 'Course CMS'], ['settings', 'Settings']] : [['password', 'My password']])]
         .map(([k, l]) => `<a href="#${k}" class="${tab === k ? 'on' : ''}">${l}${k === 'alerts' && alertCount ? `<span class="count">${alertCount}</span>` : ''}</a>`).join('')}
     </nav>
-    <div class="right"><a href="/" target="_blank">View academy</a><button id="out">Sign out</button></div>
+    <div class="right"><span class="role-chip" title="${esc(me?.who || '')}">${me?.role === 'owner' ? 'Owner' : `${esc(me?.name || '')} · ${esc(ROLE_LABEL[me?.role] || '')}`}</span><a href="/" target="_blank">View academy</a><button id="out">Sign out</button></div>
   </header>
   <div class="wrap">${inner}</div>`;
-  $('#out').onclick = () => { token = null; sessionStorage.removeItem('gs_admin'); route(); };
+  $('#out').onclick = async () => { try { await api('/logout', { method: 'POST' }); } catch {} token = null; me = null; sessionStorage.removeItem('gs_admin'); route(); };
 }
 
 function renderLogin() {
   root.innerHTML = `<div class="login"><form class="modal" style="box-shadow:var(--shadow);border:1px solid var(--line)" id="lf">
-    <h2>Leadership dashboard</h2><p class="sub">Admin access only. Agent records, signatures, and the answer key live here.</p>
-    <label class="field"><span>Admin password</span><input class="input" type="password" name="password" autocomplete="current-password" autofocus></label>
+    <h2>Leadership dashboard</h2><p class="sub">Leadership access only. Agent records, signatures, and the answer key live here.</p>
+    <label class="field"><span>Email <span class="mini">(staff accounts — the owner leaves this blank)</span></span><input class="input" type="email" name="email" autocomplete="username"></label>
+    <label class="field"><span>Password</span><input class="input" type="password" name="password" autocomplete="current-password" autofocus></label>
     <div class="form-error" hidden></div>
     <button class="btn btn-dark btn-block">Sign in</button></form></div>`;
   $('#lf').onsubmit = async (e) => {
     e.preventDefault();
     const eb = $('.form-error');
     try {
-      const r = await api('/login', { method: 'POST', body: { password: e.target.password.value } });
+      const r = await api('/login', { method: 'POST', body: { email: e.target.email.value.trim(), password: e.target.password.value } });
       token = r.token; sessionStorage.setItem('gs_admin', token); route();
     } catch (er) { eb.textContent = er.message; eb.hidden = false; }
   };
@@ -67,6 +71,7 @@ function renderLogin() {
 function statusBadge(a) {
   if (a.deliveryStatus === 'sent') return '<span class="badge ok">Complete · report sent</span>';
   if (a.deliveryStatus === 'failed') return '<span class="badge bad">Report failed</span>';
+  if (a.awaitingConfirmation) return '<span class="badge warn">Passed · upline confirming</span>';
   if (a.passedAt) return '<span class="badge warn">Passed · awaiting upline</span>';
   if (a.finalAcks) return '<span class="badge">Taking exam</span>';
   if (a.lessonsDone === 10) return '<span class="badge">Final acks</span>';
@@ -98,12 +103,14 @@ async function renderAgents() {
       <div class="kpi"><b>${k.review}</b><span>Engagement review suggested</span></div>
     </div>
     <div class="toolbar"><h2>Agents</h2><input class="input" id="q" placeholder="Search name, email, or ID" aria-label="Search agents">
-      <button class="btn btn-ghost" id="csv">Export CSV</button><button class="btn btn-ghost" id="jsn">Export JSON</button></div>
+      ${can('export') ? '<button class="btn btn-ghost" id="csv">Export CSV</button><button class="btn btn-ghost" id="jsn">Export JSON</button>' : ''}</div>
     <div class="tbl-wrap"><table class="data"><thead><tr><th>Agent</th><th>Joined</th><th>Status</th><th>Signatures</th><th>Exam</th><th>Active / elapsed</th><th>Review</th></tr></thead><tbody id="tb">${rows(agents)}</tbody></table></div>
     <p class="mini" style="margin-top:10px">Timing figures are review indicators only — never proof of misconduct. Thresholds are configurable under Settings.</p>`);
   $('#q').oninput = (e) => { const v = e.target.value.toLowerCase(); $('#tb').innerHTML = rows(agents.filter((a) => `${a.name} ${a.email} ${a.id}`.toLowerCase().includes(v))); };
-  $('#csv').onclick = () => download('/export.csv', 'granite-standard.csv');
-  $('#jsn').onclick = () => download('/export.json', 'granite-standard.json');
+  if (can('export')) {
+    $('#csv').onclick = () => download('/export.csv', 'granite-standard.csv');
+    $('#jsn').onclick = () => download('/export.json', 'granite-standard.json');
+  }
   $('#tb').onclick = (e) => { const tr = e.target.closest('tr[data-id]'); if (tr) location.hash = `agent=${tr.dataset.id}`; };
 }
 
@@ -112,12 +119,16 @@ async function renderAgent(id) {
   const { agent: a, summary: s, flags, totals: t, lessonTitles } = await api(`/agents/${id}`);
   const lesson = (n) => a.lessons?.[n] || {};
   const deliveries = a.upline?.deliveries || [];
+  const checks = a.upline?.verifications || [];
+  const reportSent = deliveries.some((d) => d.status === 'sent');
+  const unverified = a.upline && a.passedAt && !a.upline.verified && !reportSent;
   frame('agents', `
     <a class="back" href="#agents">← All agents</a>
     <div class="toolbar"><h2>${esc(a.name)}</h2>${statusBadge(s)}
       <button class="btn btn-ghost" id="report">View report</button>
-      <button class="btn btn-ghost" id="code">Reset access code</button>
-      ${a.upline && a.passedAt ? '<button class="btn btn-dark" id="resend" style="padding:10px 16px">Resend upline report</button>' : ''}</div>
+      ${can('act') ? '<button class="btn btn-ghost" id="code">Reset access code</button>' : ''}
+      ${can('act') && unverified ? '<button class="btn btn-ghost" id="approve">Approve upline &amp; send</button>' : ''}
+      ${can('act') && a.upline && a.passedAt ? `<button class="btn btn-dark" id="resend" style="padding:10px 16px">${unverified && s.awaitingConfirmation ? 'Resend confirmation email' : 'Resend upline report'}</button>` : ''}</div>
     <div class="two">
       <div class="card"><h3>Agent</h3><dl class="receipt">
         <dt>Agent ID</dt><dd>${esc(a.id)}</dd><dt>Email</dt><dd>${esc(a.email)}</dd><dt>Phone</dt><dd>${esc(a.phone)}</dd>
@@ -139,8 +150,11 @@ async function renderAgent(id) {
         ${(a.attempts || []).map((x, i) => `<tr><td>${i + 1}</td><td>${when(x.at)}</td><td>${x.score}/${x.total} ${x.score === x.total ? '<span class="badge ok">Pass</span>' : ''}</td><td class="mini">${x.answers.filter((r) => !r.correct).map((r) => r.id).join(', ') || '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="mini">No attempts yet.</td></tr>'}
       </tbody></table></div></div>
       <div><h3 style="margin:0 0 10px">Upline report delivery</h3><div class="tbl-wrap"><table class="data"><thead><tr><th>When</th><th>To</th><th>Status</th></tr></thead><tbody>
+        ${checks.map((v) => `<tr><td>${when(v.at)}<div class="mini">by ${esc(v.by)}</div></td><td>${esc(v.to)}<div class="mini">confirmation link</div></td><td>${v.status === 'sent' ? '<span class="badge">Link sent</span>' : `<span class="badge bad">Failed</span><div class="mini">${esc(v.error)}</div>`}</td></tr>`).join('')}
+        ${a.upline?.verifiedAt ? `<tr><td>${when(a.upline.verifiedAt)}</td><td>${esc(a.upline.email)}</td><td><span class="badge ok">${a.upline.verifiedBy === 'email' ? 'Upline confirmed' : `Approved by ${esc(String(a.upline.verifiedBy || '').replace(/^admin:/, ''))}`}</span></td></tr>` : ''}
         ${deliveries.map((d) => `<tr><td>${when(d.at)}<div class="mini">by ${esc(d.by)}</div></td><td>${esc(d.to)}${a.upline?.verified ? ' <span class="badge ok">verified</span>' : ''}${d.copyTo?.length ? `<div class="mini">copy: ${esc(d.copyTo.join(', '))}</div>` : ''}</td><td>${d.status === 'sent' ? '<span class="badge ok">Sent</span>' : `<span class="badge bad">Failed</span><div class="mini">${esc(d.error)}</div>`}</td></tr>`).join('') || '<tr><td colspan="3" class="mini">Not requested yet.</td></tr>'}
-      </tbody></table></div></div>
+      </tbody></table></div>
+      ${unverified && s.awaitingConfirmation ? `<p class="mini" style="margin-top:8px">Waiting for ${esc(a.upline.email)} to click the confirmation link. If you know this is the right upline, use <strong>Approve upline &amp; send</strong>.</p>` : ''}</div>
     </div>
     <h3 style="margin:20px 0 10px">Audit trail</h3>
     <div class="tbl-wrap"><table class="data"><thead><tr><th>When (UTC)</th><th>Actor</th><th>Action</th><th>Detail</th></tr></thead><tbody>
@@ -150,15 +164,24 @@ async function renderAgent(id) {
     const html = await (await api(`/agents/${id}/report`, { raw: true })).text();
     const w = window.open('', '_blank'); w.document.write(html); w.document.close();
   };
-  $('#code').onclick = async () => {
+  $('#code') && ($('#code').onclick = async () => {
     if (!confirm(`Reset the access code for ${a.name}? Their old code stops working.`)) return;
     const r = await api(`/agents/${id}/reset-code`, { method: 'POST' });
     alert(`New access code for ${a.name}: ${r.accessCode}\n\nShare it with the agent directly.`);
-  };
+  });
+  $('#approve') && ($('#approve').onclick = async () => {
+    if (!confirm(`Approve ${a.upline.email} as ${a.name}'s upline and send the report now?`)) return;
+    try { const r = await api(`/agents/${id}/approve-upline`, { method: 'POST' }); toast(r.delivery.status === 'sent' ? 'Approved and sent.' : `Approved, but sending failed: ${r.delivery.error}`); } catch (er) { toast(er.message); }
+    renderAgent(id);
+  });
   const rs = $('#resend');
   if (rs) rs.onclick = async () => {
     rs.disabled = true;
-    try { const r = await api(`/agents/${id}/resend`, { method: 'POST' }); toast(r.delivery.status === 'sent' ? 'Report sent.' : `Failed: ${r.delivery.error}`); } catch (er) { toast(er.message); }
+    try {
+      const r = await api(`/agents/${id}/resend`, { method: 'POST' });
+      const x = r.delivery || r.verification;
+      toast(x.status === 'sent' ? (r.delivery ? 'Report sent.' : 'Confirmation email sent.') : `Failed: ${x.error}`);
+    } catch (er) { toast(er.message); }
     renderAgent(id);
   };
 }
@@ -167,7 +190,7 @@ async function renderAlerts() {
   const { alerts } = await api('/alerts');
   alertCount = alerts.length;
   frame('alerts', `<div class="toolbar"><h2>Delivery alerts</h2></div>
-    <p class="mini" style="margin-top:-6px;margin-bottom:14px">Agents who passed but whose upline report failed to send. Their passing result is preserved — resend from the agent record.</p>
+    <p class="mini" style="margin-top:-6px;margin-bottom:14px">Agents who passed but whose upline email (the report or the confirmation link) failed to send. Their passing result is preserved — resend from the agent record.</p>
     <div class="tbl-wrap"><table class="data"><thead><tr><th>Agent</th><th>Failed at</th><th>Error</th></tr></thead><tbody>
     ${alerts.map((x) => `<tr class="click" data-id="${esc(x.agentId)}"><td><strong>${esc(x.name)}</strong><div class="mini">${esc(x.agentId)}</div></td><td>${when(x.at)}</td><td class="mini">${esc(x.error)}</td></tr>`).join('') || '<tr><td colspan="3" class="mini" style="padding:24px">No failed deliveries. 🎉</td></tr>'}
     </tbody></table></div>`);
@@ -222,34 +245,89 @@ async function renderSettings() {
     <div class="card"><h3>Send a copy of every completion report to</h3><p>One email per line. These addresses receive every upline report as a hidden copy (BCC), e.g. the business owner.</p>
       <textarea class="code" name="copy" style="min-height:80px;margin-top:10px">${esc((s.reportCopyTo || []).join('\n'))}</textarea></div>
     <div class="two">
-      <div class="card"><h3>Approved upline directory</h3><p>One per line: <code>Name, email</code>. When an agent’s upline email matches, the report shows it as verified.</p>
-        <textarea class="code" name="dir" style="min-height:220px;margin-top:10px">${esc(s.uplineDirectory.map((u) => `${u.name}, ${u.email}`).join('\n'))}</textarea>
-        <label class="ack-statement"><input type="checkbox" name="req" ${s.requireDirectory ? 'checked' : ''}> <span>Require a directory match before results can be sent</span></label></div>
+      <div class="card"><h3>Upline verification</h3><p>Makes sure an agent’s results only go to their real upline.</p>
+        <div class="radio-list">
+          ${[['email', '<strong>Confirm by email</strong> (recommended). Uplines in the directory below get the report at once. Anyone else first gets a link to confirm they are the agent’s upline; the report goes out when they click it.'],
+             ['directory', '<strong>Directory only.</strong> Agents can only send results to an address in the directory below.'],
+             ['none', '<strong>No check.</strong> Send to whatever address the agent types twice.']]
+            .map(([v, l]) => `<label><input type="radio" name="ver" value="${v}" ${s.uplineVerification === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
+        </div>
+        <h3 style="margin-top:18px">Approved upline directory</h3><p>One per line: <code>Name, email</code>. A match counts as verified.</p>
+        <textarea class="code" name="dir" style="min-height:160px;margin-top:10px">${esc(s.uplineDirectory.map((u) => `${u.name}, ${u.email}`).join('\n'))}</textarea></div>
       <div class="card"><h3>Engagement review thresholds</h3><p>These only flag records for a human to review. They never block an agent or prove anything.</p>
         <label class="field" style="margin-top:12px"><span>Flag a lesson with less active time than (seconds)</span><input class="input" type="number" min="0" name="minA" value="${s.minActiveSecondsPerLesson}"></label>
         <label class="field"><span>Count a “quick advance” when Continue is pressed within (seconds)</span><input class="input" type="number" min="0" name="rapid" value="${s.rapidContinueSeconds}"></label>
         <label class="field"><span>Treat the page as idle after no input for (seconds)</span><input class="input" type="number" min="15" name="idle" value="${s.idleTimeoutSeconds}"></label></div>
     </div>
-    <button class="btn btn-dark btn-block" style="max-width:280px">Save settings</button></form>`);
+    <button class="btn btn-dark btn-block" style="max-width:280px">Save settings</button></form>
+    <div class="card" style="margin-top:22px" id="staff"><h3>Staff accounts</h3>
+      <p>Give managers their own login instead of sharing the owner password. <strong>Managers</strong> can view agents, resend reports, approve uplines, reset access codes and export. <strong>Viewers</strong> can only look at agents, alerts and the audit trail. Only the owner sees the Course CMS, the answer key, Settings and this list.</p>
+      <div id="staffList" class="mini" style="margin-top:12px">Loading…</div>
+      <form class="staff-add" id="addStaff">
+        <label class="field"><span>Name</span><input class="input" name="name" autocomplete="off"></label>
+        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="off"></label>
+        <label class="field"><span>Role</span><select class="input" name="role"><option value="manager">Manager</option><option value="viewer">Viewer</option></select></label>
+        <button class="btn btn-dark" style="padding:12px 18px">Add</button>
+      </form><div class="form-error" id="se" hidden></div></div>`);
+  const showPw = (name, pw) => alert(`Temporary password for ${name}:\n\n${pw}\n\nShare it with them privately (not by group chat). They sign in with their email and this password, then change it under "My password". It is shown only once.`);
+  const drawStaff = async () => {
+    const { staff } = await api('/staff');
+    $('#staffList').innerHTML = staff.length ? `<div class="tbl-wrap"><table class="data"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Added</th><th></th></tr></thead><tbody>
+      ${staff.map((x) => `<tr data-e="${esc(x.email)}" data-n="${esc(x.name)}"><td>${esc(x.name)}${x.mustChange ? ' <span class="badge">temp password</span>' : ''}</td><td>${esc(x.email)}</td>
+        <td><select class="input role" style="padding:6px 8px"><option value="manager" ${x.role === 'manager' ? 'selected' : ''}>Manager</option><option value="viewer" ${x.role === 'viewer' ? 'selected' : ''}>Viewer</option></select></td>
+        <td class="mini">${when(x.createdAt)}</td><td style="white-space:nowrap"><button class="btn btn-ghost pw" style="padding:6px 10px">Reset password</button> <button class="btn btn-ghost rm" style="padding:6px 10px">Remove</button></td></tr>`).join('')}
+      </tbody></table></div>` : 'No staff accounts yet. Only the owner can sign in.';
+    root.querySelectorAll('#staffList tr[data-e]').forEach((tr) => {
+      const e = encodeURIComponent(tr.dataset.e), n = tr.dataset.n;
+      tr.querySelector('.role').onchange = async (ev) => { await api(`/staff/${e}`, { method: 'PUT', body: { role: ev.target.value } }); toast(`${n} is now a ${ev.target.value}.`); };
+      tr.querySelector('.pw').onclick = async () => { if (confirm(`Reset ${n}'s password? Their current password stops working.`)) { const r = await api(`/staff/${e}/reset`, { method: 'POST' }); showPw(n, r.password); drawStaff(); } };
+      tr.querySelector('.rm').onclick = async () => { if (confirm(`Remove ${n}'s access? They are signed out immediately.`)) { await api(`/staff/${e}`, { method: 'DELETE' }); toast(`${n} removed.`); drawStaff(); } };
+    });
+  };
+  drawStaff();
+  $('#addStaff').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target, se = $('#se'); se.hidden = true;
+    try { const r = await api('/staff', { method: 'POST', body: { name: f.name.value, email: f.email.value, role: f.role.value } }); showPw(f.name.value, r.password); f.reset(); drawStaff(); }
+    catch (er) { se.textContent = er.message; se.hidden = false; }
+  };
   $('#sf').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
     const dir = f.dir.value.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => { const i = l.lastIndexOf(','); return { name: l.slice(0, i).trim(), email: l.slice(i + 1).trim() }; });
-    await api('/settings', { method: 'PUT', body: { settings: { sitePasscode: f.pass.value.trim(), reportCopyTo: f.copy.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean), uplineDirectory: dir, requireDirectory: f.req.checked, minActiveSecondsPerLesson: f.minA.value, rapidContinueSeconds: f.rapid.value, idleTimeoutSeconds: f.idle.value } } });
+    await api('/settings', { method: 'PUT', body: { settings: { sitePasscode: f.pass.value.trim(), reportCopyTo: f.copy.value.split(/[\n,]/).map((x) => x.trim()).filter(Boolean), uplineDirectory: dir, uplineVerification: f.ver.value, minActiveSecondsPerLesson: f.minA.value, rapidContinueSeconds: f.rapid.value, idleTimeoutSeconds: f.idle.value } } });
     toast('Settings saved'); renderSettings();
+  };
+}
+
+function renderPassword() {
+  frame('password', `<div class="toolbar"><h2>My password</h2></div>
+    <form class="card" id="pf" style="max-width:460px">
+      <p>Signed in as <strong>${esc(me.who)}</strong> (${esc(ROLE_LABEL[me.role])}).</p>
+      <label class="field" style="margin-top:12px"><span>Current password</span><input class="input" type="password" name="cur" autocomplete="current-password"></label>
+      <label class="field"><span>New password (at least 10 characters)</span><input class="input" type="password" name="next" autocomplete="new-password"></label>
+      <div class="form-error" hidden></div>
+      <button class="btn btn-dark btn-block">Change password</button></form>`);
+  $('#pf').onsubmit = async (e) => {
+    e.preventDefault();
+    const eb = $('.form-error');
+    try { await api('/password', { method: 'POST', body: { current: e.target.cur.value, next: e.target.next.value } }); e.target.reset(); toast('Password changed.'); eb.hidden = true; }
+    catch (er) { eb.textContent = er.message; eb.hidden = false; }
   };
 }
 
 async function route() {
   if (!token) return renderLogin();
+  if (!me) { try { me = await api('/me'); } catch { return; } }
   const h = location.hash.slice(1);
   try {
     if (!h.startsWith('alerts')) api('/alerts').then((r) => { alertCount = r.alerts.length; const t = root.querySelector('.atabs a[href="#alerts"]'); if (t && alertCount) t.innerHTML = `Delivery alerts<span class="count">${alertCount}</span>`; }).catch(() => {});
     if (h.startsWith('agent=')) return await renderAgent(h.slice(6));
     if (h === 'alerts') return await renderAlerts();
     if (h === 'audit') return await renderAudit();
-    if (h === 'content') return await renderContent();
-    if (h === 'settings') return await renderSettings();
+    if (h === 'content' && can('manage')) return await renderContent();
+    if (h === 'settings' && can('manage')) return await renderSettings();
+    if (h === 'password' && me.role !== 'owner') return renderPassword();
     return await renderAgents();
   } catch (er) { if (token) frame('agents', `<div class="form-error">${esc(er.message)}</div>`); }
 }

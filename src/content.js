@@ -311,10 +311,13 @@ export const DEFAULT_CONTENT = {
 export const DEFAULT_SETTINGS = {
   // Site passcode agents enter before anything else. Empty = use the SITE_PASSCODE secret (or no gate).
   sitePasscode: '',
-  // Approved upline directory. When requireDirectory is true, the agent's upline
-  // email must match an entry here before results can be sent.
+  // Approved upline directory. A match counts as verified and the report goes out at once.
   uplineDirectory: [],
-  requireDirectory: false,
+  // How an upline email that is NOT in the directory is verified before results are sent:
+  //   'email'     — the upline gets a confirmation link; the report goes out once they confirm (default)
+  //   'directory' — only directory addresses are accepted
+  //   'none'      — send straight away (agent typed the address twice)
+  uplineVerification: 'email',
   // Every completion report is also sent (BCC) to these addresses, e.g. the business owner.
   reportCopyTo: [],
   // Engagement review thresholds (review indicators only, never proof of anything).

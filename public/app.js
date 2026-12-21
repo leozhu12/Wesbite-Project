@@ -336,7 +336,7 @@ function renderStart() {
     ['Sign the Operating Standard and Discord acknowledgments', finalsDone(), `${(a.finalAcks.operating ? 1 : 0) + (a.finalAcks.discord ? 1 : 0)}/2`],
     ['Unlock and pass the 25-question exam with 25/25', !!a.passedAt, a.attempts.length ? `${a.attempts.length} attempt${a.attempts.length > 1 ? 's' : ''}` : 'Locked'],
     ['Enter and confirm your upline’s email', !!a.upline, ''],
-    ['Your completion report is emailed to your upline', delivered(), a.upline?.status === 'failed' ? 'Retry needed' : '']
+    ['Your completion report is emailed to your upline', delivered(), a.upline?.status === 'failed' || a.upline?.confirmationStatus === 'failed' ? 'Retry needed' : a.upline?.awaitingConfirmation ? 'Waiting for your upline to confirm' : '']
   ];
   const firstOpen = items.findIndex((i) => !i[1]);
   shell('start', `
@@ -658,6 +658,32 @@ function renderUpline() {
     };
     return;
   }
+  if (a.upline?.awaitingConfirmation && !S.changeUpline) {
+    const failed = a.upline.confirmationStatus === 'failed';
+    shell('upline', head + `
+      <p class="page-sub">Your passing result is saved — nothing is lost.</p>
+      ${failed
+        ? `<div class="card red" role="alert"><h3>We couldn’t email your upline yet</h3><p>Recipient: <strong>${esc(a.upline.email)}</strong></p><p>${esc(a.upline.confirmationError || 'Sending failed.')}</p><p>Leadership has been alerted automatically. You can try again now.</p></div>`
+        : `<div class="card"><h3>Waiting for your upline to confirm</h3><p>We emailed <strong>${esc(a.upline.email)}</strong> a link to confirm they’re your upline. As soon as they click it, your completion report is sent to them automatically — you don’t need to stay on this page.</p><p class="mini">This check makes sure your personal results only go to your real upline. Sent ${esc(fmtWhen(a.upline.confirmationSentAt))}.</p></div>`}
+      ${S.testLink && !failed ? `<div class="card warn"><h3>Test mode</h3><p>Emails aren’t really sent right now, so you can play the upline’s part here.</p><button class="btn btn-ghost" id="simulate">Act as the upline: confirm and send the report</button></div>` : ''}
+      <div class="btn-row">
+        <button class="btn btn-dark" id="resend">${failed ? 'Try again' : 'Resend the email'}</button>
+        ${failed ? '' : '<button class="btn btn-ghost" id="check">I’ve confirmed — check again</button>'}
+        <button class="btn btn-ghost" id="change">Use a different email</button>
+      </div>`);
+    $('#resend').onclick = async (e) => {
+      e.currentTarget.disabled = true; e.currentTarget.innerHTML = '<span class="spinner"></span> Sending…';
+      try { const r = await api('/upline/retry', { method: 'POST' }); S.agent = r.agent; S.testLink = r.verification?.testLink || S.testLink; toast(r.delivery?.status === 'sent' ? 'Report sent.' : r.verification?.status === 'sent' ? 'Email sent to your upline.' : 'Still failing — leadership has been alerted.'); } catch (er) { toast(er.message); }
+      render();
+    };
+    $('#check') && ($('#check').onclick = async () => { S.agent = (await api('/me')).agent; if (!delivered()) toast('Not confirmed yet. Ask your upline to check their inbox (and spam folder).'); render(); });
+    $('#change').onclick = () => { S.changeUpline = true; render(); };
+    $('#simulate') && ($('#simulate').onclick = async () => {
+      await fetch(S.testLink, { method: 'POST', body: new URLSearchParams({ t: new URL(S.testLink, location.href).searchParams.get('t') }) });
+      S.testLink = null; await api('/me'); toast('Your upline confirmed — report sent.'); render();
+    });
+    return;
+  }
   shell('upline', head + `
     <p class="page-sub">You passed. Enter your upline’s email — your completion report is sent automatically.</p>
     <div class="card"><h3>What your upline receives</h3><p>Your name, email, and agent ID; course version and completion time; your exam result and attempt history; all 12 signed acknowledgments with timestamps; and active / elapsed time for each lesson. Your answers and the answer key are never emailed.</p></div>
@@ -684,7 +710,9 @@ function renderUpline() {
     try {
       const r = await api('/upline/lookup', { method: 'POST', body: { email: f.email.value } });
       match = r.match;
-      $('#dir').textContent = r.match ? `✓ Matches ${r.match.name} in the approved upline directory.` : r.requireDirectory ? 'Not found in the approved upline directory — check the address with your upline.' : '';
+      $('#dir').textContent = r.match ? `✓ Matches ${r.match.name} in the approved upline directory.`
+        : r.mode === 'directory' ? 'Not found in the approved upline directory — check the address with your upline.'
+        : r.mode === 'email' ? 'We’ll email this address a link to confirm they’re your upline, then send your report.' : '';
     } catch {}
     showRecipient();
   });
@@ -695,7 +723,9 @@ function renderUpline() {
     eb.hidden = true; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Sending…';
     try {
       const r = await api('/upline', { method: 'POST', body: { email: f.email.value, confirm: f.confirm.value, consent: f.consent.checked } });
-      if (r.delivery.status === 'sent') toast('Report sent to your upline.');
+      S.agent = r.agent; S.changeUpline = false; S.testLink = r.verification?.testLink || null;
+      if (r.delivery?.status === 'sent') toast('Report sent to your upline.');
+      else if (r.verification?.status === 'sent') toast('Confirmation email sent to your upline.');
       render();
     } catch (er) { eb.textContent = er.message; eb.hidden = false; btn.disabled = false; btn.textContent = 'Send my results'; }
   };

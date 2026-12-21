@@ -286,3 +286,15 @@ table.sched tr:last-child td { border-bottom: 0; }
   .modal { padding: 22px; }
 }
 @media print { .side, .mobile-bar { display: none; } .shell { display: block; } }
+
+/* button row (upline waiting screen) */
+.btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.btn-row .btn { flex: 1 1 200px; padding: 13px 18px; min-height: 48px; }
+/* dashboard: staff + role chip */
+.role-chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.12); color: #fff; letter-spacing: .3px; }
+.staff-add { display: grid; grid-template-columns: 1.2fr 1.4fr 1fr auto; gap: 10px; margin-top: 12px; align-items: end; }
+.staff-add .field { margin: 0; }
+@media (max-width: 760px) { .staff-add { grid-template-columns: 1fr; } }
+.radio-list { display: grid; gap: 8px; margin-top: 12px; }
+.radio-list label { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.45; }
+.radio-list input { margin-top: 3px; }

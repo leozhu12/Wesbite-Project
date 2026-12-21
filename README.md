@@ -8,13 +8,13 @@ in Granite's navy / white / red branding, and it follows the spec's mandatory or
 2. **Lessons 1–10, in order.** Each lesson shows one short block at a time with **Continue**, then a knowledge check, then initials, an "I have reviewed and understand" checkbox and an e-signature. The server records the date and time.
 3. **Final acknowledgments**: the Operating Standard, then the separate Discord acknowledgment.
 4. **25-question exam** (unlocks only after all 12 signatures): one question at a time, randomized order, **25/25 required**, unlimited retakes. Missed questions explain the standard and link back to the lesson. Grading happens on the server, and the answer key never reaches the browser.
-5. **Upline email**: asked for only after passing. The agent enters it twice, gives consent, and can be checked against an optional approved upline directory.
+5. **Upline email**: asked for only after passing. The agent enters it twice and gives consent. The upline is then verified (see *Upline verification* below) so results can't be routed to an arbitrary address.
 6. **Automatic upline report** in the spec's template: per-lesson active/elapsed time, totals, signatures, attempts and engagement review notes. If sending fails, the agent sees a **Retry** and leadership gets an **alert**. The passing result is always kept.
 
 Also included: active / elapsed / tab-hidden / idle time tracking per lesson (shown to the agent), optional **narration** (browser text-to-speech),
 a larger-text toggle, mobile layout, and a **leadership dashboard** at `/admin.html`. The dashboard has agents, progress, signatures, attempt history,
 delivery status with resend, CSV/JSON exports, an audit trail, a **course CMS** (edit lessons, acknowledgments, exam and answer key; publishing creates a new course version)
-and settings (upline directory, review thresholds).
+settings (site passcode, report copies, upline verification and directory, review thresholds) and **staff accounts with roles**.
 
 ## Stack
 A Cloudflare Worker (`src/worker.js`) serves the static site in `public/` and a JSON API. Data lives in one KV namespace.
@@ -50,6 +50,26 @@ passcode their leader gave them. Set it either way:
 Leave both empty to turn the cover off. Wrong guesses are rate-limited
 (10 per 15 minutes per visitor). The leadership dashboard has its own password
 and is not behind the passcode. Local dev uses `granite` (see `.dev.vars.example`).
+
+## Leadership roles
+- **Owner**: signs in with the `ADMIN_PASSWORD` secret (email field left blank). Sees everything, including the Course CMS / answer key and Settings, and manages staff.
+- **Manager**: own email + password. Agent records, resend reports, approve uplines, reset access codes, exports.
+- **Viewer**: own email + password. Read-only: agents, delivery alerts, audit trail.
+
+The owner adds staff under **Settings → Staff accounts**; each gets a one-time temporary password and changes it under **My password**.
+Role changes and removals apply immediately. Staff passwords are stored as PBKDF2 hashes. Sign-in allows 10 wrong passwords per 15 minutes per visitor.
+Only the owner sees which answer letters an agent picked (with right/wrong, those would reveal the key).
+
+## Upline verification
+Set under **Settings → Upline verification**:
+- **Confirm by email** (default): an upline in the approved directory gets the report at once. Anyone else first gets an email with a
+  link to confirm they're the agent's upline; the report is sent when they confirm (link valid 7 days, single use; opening the link
+  only shows a button, so mail-app link scanners can't confirm by themselves). The agent can resend or change the address, and a
+  manager or the owner can **Approve upline & send** from the agent's record.
+- **Directory only**: only addresses in the directory are accepted.
+- **No check**: send to the address the agent typed twice.
+
+With `MAIL_MODE=log` (local testing) nothing is emailed, so the agent's screen offers a test-only button to play the upline's part.
 
 ## Who gets the emails
 - Each agent's **upline** gets that agent's completion report automatically.

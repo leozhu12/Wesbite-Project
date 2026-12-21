@@ -54,7 +54,12 @@ async function getContent(env) {
   return (await env.DB.get('content', 'json')) || DEFAULT_CONTENT;
 }
 async function getSettings(env) {
-  return { ...DEFAULT_SETTINGS, ...((await env.DB.get('settings', 'json')) || {}) };
+  const stored = (await env.DB.get('settings', 'json')) || {};
+  const s = { ...DEFAULT_SETTINGS, ...stored };
+  if (!stored.uplineVerification && stored.requireDirectory) s.uplineVerification = 'directory';
+  if (!['email', 'directory', 'none'].includes(s.uplineVerification)) s.uplineVerification = 'email';
+  delete s.requireDirectory;
+  return s;
 }
 const getAgent = (env, id) => env.DB.get(`agent:${id}`, 'json');
 const putAgent = (env, a) => env.DB.put(`agent:${a.id}`, JSON.stringify(a));
@@ -77,10 +82,35 @@ async function sessionAgent(req, env) {
   const id = await env.DB.get(`sess:${await sha256(token)}`);
   return id ? getAgent(env, id) : null;
 }
-async function isAdmin(req, env) {
+// Leadership roles. owner = the ADMIN_PASSWORD holder; staff accounts are created by the owner.
+const PERMS = {
+  owner: ['view', 'act', 'export', 'manage'], // everything, incl. Course CMS / answer key, settings, staff
+  manager: ['view', 'act', 'export'], // agent records, resend reports, reset access codes, exports
+  viewer: ['view'] // read-only: agents, delivery alerts, audit trail
+};
+const ROLES = ['manager', 'viewer'];
+async function adminSession(req, env) {
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  if (!token) return false;
-  return !!(await env.DB.get(`adm:${await sha256(token)}`));
+  if (!token) return null;
+  const raw = await env.DB.get(`adm:${await sha256(token)}`);
+  if (!raw) return null;
+  let sess;
+  try { sess = JSON.parse(raw); } catch { sess = null; }
+  if (!sess || typeof sess !== 'object') sess = { who: 'owner' }; // sessions from before roles existed
+  if (sess.who === 'owner') return { role: 'owner', who: 'owner', name: 'Owner', token };
+  const staff = await env.DB.get(`staff:${sess.who}`, 'json'); // re-read so removals and role changes apply at once
+  if (!staff || !ROLES.includes(staff.role)) return null;
+  return { role: staff.role, who: staff.email, name: staff.name, token };
+}
+const enc = (t) => new TextEncoder().encode(t);
+async function hashPassword(password, salt) {
+  const key = await crypto.subtle.importKey('raw', enc(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc(salt), iterations: 100000 }, key, 256);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+function tempPassword() {
+  const abc = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return [...crypto.getRandomValues(new Uint32Array(14))].map((n) => abc[n % abc.length]).join('');
 }
 async function newSession(env, agentId) {
   const token = rid(24);
@@ -123,10 +153,26 @@ function publicAgent(a) {
     examUnlocked: examUnlocked(a),
     attempts: (a.attempts || []).map((t) => ({ at: t.at, score: t.score, total: t.total })),
     passedAt: a.passedAt || null,
-    upline: a.upline ? { email: a.upline.email, name: a.upline.name || null, verified: !!a.upline.verified, status: lastDelivery?.status || null, lastError: lastDelivery?.status === 'sent' ? null : lastDelivery?.error || null } : null,
+    upline: a.upline ? uplineState(a.upline, lastDelivery) : null,
     completedAt: a.completedAt || null
   };
 }
+
+function uplineState(u, lastDelivery) {
+  const lastCheck = u.verifications?.slice(-1)[0] || null;
+  const sent = lastDelivery?.status === 'sent';
+  return {
+    email: u.email, name: u.name || null, verified: !!u.verified, verifiedBy: u.verifiedBy || null,
+    status: lastDelivery?.status || null, lastError: sent ? null : lastDelivery?.error || null,
+    awaitingConfirmation: !u.verified && !sent && !!lastCheck,
+    confirmationStatus: lastCheck?.status || null, confirmationError: lastCheck?.status === 'failed' ? lastCheck.error : null,
+    confirmationSentAt: lastCheck?.at || null
+  };
+}
+const verifiedLabel = (u) => !u?.verified ? '(agent-entered, confirmed twice)'
+  : u.verifiedBy === 'directory' ? '(verified directory match)'
+  : u.verifiedBy === 'email' ? '(verified: upline confirmed by email)'
+  : u.verifiedBy?.startsWith('admin') ? `(approved by ${u.verifiedBy.slice(6) || 'leadership'})` : '(verified)';
 
 // ---------- reports ----------
 function engagementFlags(agent, settings) {
@@ -178,7 +224,7 @@ function buildReport(agent, content, settings, origin) {
 <div style="background:#fff;padding:22px 26px">
 <table style="border-collapse:collapse;width:100%;font-size:14px">
 ${row('Agent', `${esc(agent.name)}<br>${esc(agent.email)}<br>Agent ID: ${esc(agent.id)}`)}
-${row('Upline', `${esc(agent.upline?.name || '—')} &lt;${esc(agent.upline?.email || '')}&gt; ${agent.upline?.verified ? '(verified directory match)' : '(agent-entered, confirmed twice)'}`)}
+${row('Upline', `${esc(agent.upline?.name || '—')} &lt;${esc(agent.upline?.email || '')}&gt; ${esc(verifiedLabel(agent.upline))}`)}
 ${row('Course version / completion', `${esc(content.version)} / ${fmtET(completion)} · ${esc(completion || '')} UTC`)}
 ${row('Assessment', `25/25 — PASS; ${attempts.length} attempt${attempts.length === 1 ? '' : 's'}; previous scores: ${esc(prev)}`)}
 ${row('Signed acknowledgments', `<span style="font-size:13px">${sigRows}</span>`)}
@@ -237,6 +283,55 @@ async function deliver(env, agent, origin, actor) {
   return d;
 }
 
+// Upline confirmation: when the upline's address isn't in the approved directory, they get a link
+// to confirm they are this agent's upline. The report goes out only after they confirm.
+const VERIFY_TTL = 60 * 60 * 24 * 7; // 7 days
+async function sendVerification(env, agent, origin, actor) {
+  const token = rid(24);
+  await env.DB.put(`uplinev:${await sha256(token)}`, JSON.stringify({ agentId: agent.id, email: agent.upline.email }), { expirationTtl: VERIFY_TTL });
+  const link = `${origin}/api/upline/confirm?t=${token}`;
+  const msg = {
+    subject: `Please confirm: ${agent.name} listed you as their upline`,
+    html: `<!doctype html><html><body style="margin:0;background:#eef2f7;font-family:Arial,Helvetica,sans-serif;color:#13233d">
+<div style="max-width:560px;margin:0 auto;padding:28px 16px">
+<div style="background:#0f2340;color:#fff;padding:20px 24px;border-top:4px solid #b3262f"><div style="font-size:12px;letter-spacing:2px;opacity:.75">GRANITE FINANCIAL</div>
+<div style="font-size:20px;font-weight:700;margin-top:4px">Confirm you are ${esc(agent.name)}’s upline</div></div>
+<div style="background:#fff;padding:22px 24px;font-size:15px;line-height:1.55">
+<p>${esc(agent.name)} just passed The Granite Standard onboarding assessment and entered this address as their upline.</p>
+<p>If you are their upline, confirm below and their completion report will be emailed to you right away.</p>
+<p style="margin:26px 0"><a href="${link}" style="background:#b3262f;color:#fff;text-decoration:none;padding:13px 22px;border-radius:8px;font-weight:700;display:inline-block">Yes, I’m their upline</a></p>
+<p style="font-size:13px;color:#5b6b82">The link works for 7 days. If you don’t know this agent, ignore this email and nothing will be sent.</p>
+</div></div></body></html>`,
+    text: `${agent.name} just passed The Granite Standard onboarding assessment and entered this address as their upline.\n\nIf you are their upline, confirm here and their completion report will be emailed to you:\n${link}\n\nThe link works for 7 days. If you don't know this agent, ignore this email and nothing will be sent.`
+  };
+  const result = await sendEmail(env, agent.upline.email, msg);
+  const v = { at: now(), to: agent.upline.email, status: result.ok ? 'sent' : 'failed', error: result.error || null, by: actor };
+  agent.upline.verifications = agent.upline.verifications || [];
+  agent.upline.verifications.push(v);
+  if (!result.ok) {
+    await env.DB.put(`alert:${agent.id}`, JSON.stringify({ agentId: agent.id, name: agent.name, at: v.at, error: `Upline confirmation email failed: ${v.error}` }));
+  } else {
+    await env.DB.delete(`alert:${agent.id}`);
+  }
+  await audit(env, actor, result.ok ? 'upline_confirmation_sent' : 'upline_confirmation_failed', { to: v.to, error: v.error }, agent);
+  // Test mode only (MAIL_MODE=log, nothing is really emailed): hand the link back so the flow can be tried end to end.
+  return env.MAIL_MODE === 'log' ? { ...v, testLink: `/api/upline/confirm?t=${token}` } : v;
+}
+// Send the report if the upline is verified (or verification is off); otherwise (re)send the confirmation.
+async function deliverOrVerify(env, agent, origin, actor, settings) {
+  if (agent.upline.verified || settings.uplineVerification === 'none') return { delivery: await deliver(env, agent, origin, actor) };
+  return { verification: await sendVerification(env, agent, origin, actor) };
+}
+function confirmPage(title, message, form = '') {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)} — Granite Financial</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1b33;font-family:Inter,Arial,Helvetica,sans-serif;color:#13233d;padding:20px}
+.c{background:#fff;max-width:440px;width:100%;border-radius:14px;padding:32px 28px;border-top:4px solid #b3262f;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.k{font-size:12px;letter-spacing:2px;color:#5b6b82;font-weight:700}h1{font-size:22px;margin:6px 0 12px}p{line-height:1.55;margin:0 0 12px}
+button{margin-top:10px;width:100%;background:#b3262f;color:#fff;border:0;border-radius:9px;padding:14px;font-size:16px;font-weight:700;cursor:pointer}</style></head>
+<body><div class="c"><div class="k">GRANITE FINANCIAL</div><h1>${esc(title)}</h1><p>${message}</p>${form}</div></body></html>`,
+  { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+}
+
 // ---------- agent API ----------
 // ---------- site passcode gate ----------
 // The passcode leaders hand out. Set in the dashboard (Settings) or with the SITE_PASSCODE secret.
@@ -271,6 +366,27 @@ async function handleApi(req, env, url) {
     }
     return json({ token: await gateToken(pass) });
   }
+  // Upline confirmation link from email. Not behind the site passcode: the upline doesn't have it.
+  // GET only shows a button (so link scanners in mail apps can't confirm by opening the link); POST confirms.
+  if (path === '/upline/confirm') {
+    let t = url.searchParams.get('t') || '';
+    if (method === 'POST') { const f = await req.formData().catch(() => null); t = String(f?.get('t') || t); }
+    const rec = /^[0-9a-f]{48}$/.test(t) ? await env.DB.get(`uplinev:${await sha256(t)}`, 'json') : null;
+    const a = rec && (await getAgent(env, rec.agentId));
+    if (!a || a.upline?.email !== rec.email) return confirmPage('This link has expired', 'It may have been used already, or the agent changed the upline address. If you still need the report, ask the agent or leadership to resend it.');
+    if (a.upline.deliveries?.some((d) => d.status === 'sent')) return confirmPage('Already confirmed', `The completion report for ${esc(a.name)} was already sent to you.`);
+    if (method !== 'POST') return confirmPage(`Confirm you are ${a.name}’s upline`, `${esc(a.name)} passed The Granite Standard assessment and listed <strong>${esc(a.upline.email)}</strong> as their upline. Confirm to receive their completion report by email.`,
+      `<form method="post"><input type="hidden" name="t" value="${esc(t)}"><button type="submit">Yes, I’m their upline — send the report</button></form>`);
+    await env.DB.delete(`uplinev:${await sha256(t)}`);
+    a.upline.verified = true; a.upline.verifiedBy = 'email'; a.upline.verifiedAt = now();
+    await audit(env, `upline:${a.upline.email}`, 'upline_confirmed', { email: a.upline.email }, a);
+    const d = await deliver(env, a, origin, 'system');
+    await putAgent(env, a);
+    return d.status === 'sent'
+      ? confirmPage('Thank you — confirmed', `The completion report for ${esc(a.name)} has been emailed to <strong>${esc(a.upline.email)}</strong>.`)
+      : confirmPage('Confirmed', `Thank you. We couldn’t send the report just now; leadership has been alerted and will resend it.`);
+  }
+
   if (!(await gateOk(req, env))) return err(403, 'Enter the passcode from your leader to continue.', { gate: true });
 
   if (path === '/content' && method === 'GET') {
@@ -473,7 +589,7 @@ async function handleApi(req, env, url) {
     const settings = await getSettings(env);
     const email = normEmail(b.email);
     const match = settings.uplineDirectory.find((u) => normEmail(u.email) === email);
-    return json({ match: match ? { name: match.name, email: match.email } : null, requireDirectory: settings.requireDirectory });
+    return json({ match: match ? { name: match.name, email: match.email } : null, mode: settings.uplineVerification, requireDirectory: settings.uplineVerification === 'directory' });
   }
 
   if (path === '/upline' && method === 'POST') {
@@ -486,21 +602,26 @@ async function handleApi(req, env, url) {
     if (b.consent !== true) return err(400, 'Confirm that you consent to sending your results.');
     const settings = await getSettings(env);
     const match = settings.uplineDirectory.find((u) => normEmail(u.email) === email);
-    if (settings.requireDirectory && !match) return err(400, 'That email is not in the approved upline directory. Check with your upline for the right address.');
+    if (settings.uplineVerification === 'directory' && !match) return err(400, 'That email is not in the approved upline directory. Check with your upline for the right address.');
     if (agent.upline?.deliveries?.some((d) => d.status === 'sent')) return err(409, 'Your results were already delivered.');
-    agent.upline = { ...(agent.upline || {}), email, name: match?.name || clean(b.name, 120) || null, verified: !!match, consentAt: now(), deliveries: agent.upline?.deliveries || [] };
-    await audit(env, agent.id, 'upline_entered', { email, verified: !!match }, agent);
-    const d = await deliver(env, agent, origin, agent.id);
+    const keep = agent.upline?.email === email && agent.upline?.verified; // same, already-confirmed address
+    agent.upline = {
+      ...(agent.upline || {}), email, name: match?.name || clean(b.name, 120) || null,
+      verified: !!match || !!keep, verifiedBy: match ? 'directory' : keep ? agent.upline.verifiedBy : null,
+      consentAt: now(), deliveries: agent.upline?.deliveries || [], verifications: agent.upline?.verifications || []
+    };
+    await audit(env, agent.id, 'upline_entered', { email, verified: agent.upline.verified }, agent);
+    const r = await deliverOrVerify(env, agent, origin, agent.id, settings);
     await putAgent(env, agent);
-    return json({ delivery: { status: d.status, error: d.error, to: d.to }, agent: publicAgent(agent) });
+    return json({ ...r, agent: publicAgent(agent) });
   }
 
   if (path === '/upline/retry' && method === 'POST') {
     if (!agent.passedAt || !agent.upline) return err(400, 'Nothing to retry.');
     if (agent.upline.deliveries?.some((d) => d.status === 'sent')) return json({ delivery: { status: 'sent' }, agent: publicAgent(agent) });
-    const d = await deliver(env, agent, origin, agent.id);
+    const r = await deliverOrVerify(env, agent, origin, agent.id, await getSettings(env));
     await putAgent(env, agent);
-    return json({ delivery: { status: d.status, error: d.error, to: d.to }, agent: publicAgent(agent) });
+    return json({ ...r, agent: publicAgent(agent) });
   }
 
   return err(404, 'Not found');
@@ -526,6 +647,7 @@ function adminSummary(a, settings) {
     lessonsDone: lessonsDone(a), finalAcks: finalAcksDone(a), attempts: (a.attempts || []).length,
     bestScore: Math.max(0, ...(a.attempts || []).map((x) => x.score)), passedAt: a.passedAt || null,
     uplineEmail: a.upline?.email || null, uplineVerified: !!a.upline?.verified, deliveryStatus: last?.status || null,
+    awaitingConfirmation: a.upline ? uplineState(a.upline, last).awaitingConfirmation : false,
     completedAt: a.completedAt || null, activeMs: t.active, elapsedMs: t.elapsed, inactiveMs: t.inactive,
     flags: engagementFlags(a, settings).length
   };
@@ -542,20 +664,101 @@ async function handleAdmin(req, env, url) {
 
   if (path === '/login' && method === 'POST') {
     const b = await body(req);
-    if (!env.ADMIN_PASSWORD) return err(500, 'ADMIN_PASSWORD is not configured on the server.');
-    if (!safeEqual(await sha256(String(b.password || '')), await sha256(env.ADMIN_PASSWORD))) {
-      await audit(env, 'admin', 'admin_login_failed');
-      return err(401, 'Incorrect password.');
+    // Guess limit: 10 wrong passwords per 15 minutes per visitor.
+    const failKey = `admfail:${await sha256(req.headers.get('cf-connecting-ip') || 'local')}`;
+    const fails = Number(await env.DB.get(failKey)) || 0;
+    if (fails >= 10) return err(429, 'Too many failed sign-ins. Wait 15 minutes and try again.');
+    const email = normEmail(b.email), password = String(b.password || '');
+    let sess = null;
+    if (!email) {
+      if (!env.ADMIN_PASSWORD) return err(500, 'ADMIN_PASSWORD is not configured on the server.');
+      if (safeEqual(await sha256(password), await sha256(env.ADMIN_PASSWORD))) sess = { who: 'owner' };
+    } else {
+      const staff = await env.DB.get(`staff:${email}`, 'json');
+      if (staff && ROLES.includes(staff.role) && safeEqual(await hashPassword(password, staff.salt), staff.hash)) sess = { who: staff.email };
+    }
+    if (!sess) {
+      await env.DB.put(failKey, String(fails + 1), { expirationTtl: 900 });
+      await audit(env, email || 'owner', 'admin_login_failed');
+      return err(401, email ? 'Email or password is incorrect.' : 'Incorrect password.');
     }
     const token = rid(24);
-    await env.DB.put(`adm:${await sha256(token)}`, '1', { expirationTtl: ADMIN_TTL });
-    await audit(env, 'admin', 'admin_login');
+    await env.DB.put(`adm:${await sha256(token)}`, JSON.stringify(sess), { expirationTtl: ADMIN_TTL });
+    await audit(env, sess.who, 'admin_login');
     return json({ token });
   }
-  if (!(await isAdmin(req, env))) return err(401, 'Admin sign-in required.');
+  const sess = await adminSession(req, env);
+  if (!sess) return err(401, 'Admin sign-in required.');
+  const can = (p) => PERMS[sess.role].includes(p);
+  const deny = () => err(403, 'Your role doesn’t allow this. Ask the owner.');
+  const who = sess.who;
+
+  if (path === '/me' && method === 'GET') return json({ role: sess.role, who, name: sess.name, perms: PERMS[sess.role] });
+  if (path === '/logout' && method === 'POST') { await env.DB.delete(`adm:${await sha256(sess.token)}`); return json({ ok: true }); }
+  if (path === '/password' && method === 'POST') {
+    if (sess.role === 'owner') return err(400, 'The owner password is the ADMIN_PASSWORD secret. Change it in Cloudflare.');
+    const b = await body(req);
+    const staff = await env.DB.get(`staff:${who}`, 'json');
+    if (!safeEqual(await hashPassword(String(b.current || ''), staff.salt), staff.hash)) return err(400, 'Your current password is incorrect.');
+    const next = String(b.next || '');
+    if (next.length < 10) return err(400, 'Use at least 10 characters for the new password.');
+    staff.salt = rid(16); staff.hash = await hashPassword(next, staff.salt); staff.mustChange = false;
+    await env.DB.put(`staff:${who}`, JSON.stringify(staff));
+    await audit(env, who, 'staff_password_changed');
+    return json({ ok: true });
+  }
+
+  // Staff accounts (owner only)
+  if (path === '/staff' || path.startsWith('/staff/')) {
+    if (!can('manage')) return deny();
+    const pub = ({ hash, salt, ...x }) => x;
+    if (path === '/staff' && method === 'GET') {
+      const page = await env.DB.list({ prefix: 'staff:' });
+      const list = (await Promise.all(page.keys.map((k) => env.DB.get(k.name, 'json')))).filter(Boolean).map(pub);
+      return json({ staff: list.sort((a, b) => a.name.localeCompare(b.name)) });
+    }
+    if (path === '/staff' && method === 'POST') {
+      const b = await body(req);
+      const email = normEmail(b.email), name = clean(b.name, 80), role = String(b.role);
+      if (!name) return err(400, 'Enter a name.');
+      if (!emailOk(email)) return err(400, 'Enter a valid email.');
+      if (!ROLES.includes(role)) return err(400, 'Choose a role.');
+      if (await env.DB.get(`staff:${email}`)) return err(409, 'That person already has an account.');
+      const password = tempPassword(), salt = rid(16);
+      await env.DB.put(`staff:${email}`, JSON.stringify({ email, name, role, salt, hash: await hashPassword(password, salt), createdAt: now(), createdBy: who, mustChange: true }));
+      await audit(env, who, 'staff_added', { email, role });
+      return json({ password });
+    }
+    const sm = path.match(/^\/staff\/([^/]+)(\/reset)?$/);
+    const email = sm ? normEmail(decodeURIComponent(sm[1])) : '';
+    const staff = email && (await env.DB.get(`staff:${email}`, 'json'));
+    if (!staff) return err(404, 'Staff account not found.');
+    if (sm[2] && method === 'POST') {
+      const password = tempPassword();
+      staff.salt = rid(16); staff.hash = await hashPassword(password, staff.salt); staff.mustChange = true;
+      await env.DB.put(`staff:${email}`, JSON.stringify(staff));
+      await audit(env, who, 'staff_password_reset', { email });
+      return json({ password });
+    }
+    if (!sm[2] && method === 'PUT') {
+      const role = String((await body(req)).role);
+      if (!ROLES.includes(role)) return err(400, 'Choose a role.');
+      staff.role = role;
+      await env.DB.put(`staff:${email}`, JSON.stringify(staff));
+      await audit(env, who, 'staff_role_changed', { email, role });
+      return json({ ok: true });
+    }
+    if (!sm[2] && method === 'DELETE') {
+      await env.DB.delete(`staff:${email}`);
+      await audit(env, who, 'staff_removed', { email });
+      return json({ ok: true });
+    }
+    return err(404, 'Not found');
+  }
 
   const settings = await getSettings(env);
 
+  if (!can('view')) return deny();
   if (path === '/agents' && method === 'GET') {
     const agents = await listAgents(env);
     return json({ agents: agents.map((a) => adminSummary(a, settings)) });
@@ -566,13 +769,28 @@ async function handleAdmin(req, env, url) {
     if (!a) return err(404, 'Agent not found');
     const content = await getContent(env);
     const { codeHash, ...safe } = a;
+    // Only the owner sees which letters an agent chose: together with right/wrong they reveal the answer key.
+    if (!can('manage')) safe.attempts = (safe.attempts || []).map((x) => ({ ...x, answers: (x.answers || []).map(({ id, correct }) => ({ id, correct })) }));
     return json({ agent: safe, summary: adminSummary(a, settings), flags: engagementFlags(a, settings), totals: totals(a), lessonTitles: content.lessons.map((l) => ({ id: l.id, title: l.title })) });
   }
   m = path.match(/^\/agents\/([\w-]+)\/resend$/);
   if (m && method === 'POST') {
     const a = await getAgent(env, m[1]);
+    if (!can('act')) return deny();
     if (!a?.upline || !a.passedAt) return err(400, 'This agent has no passing result with an upline yet.');
-    const d = await deliver(env, a, origin, 'admin');
+    const r = await deliverOrVerify(env, a, origin, who, settings);
+    await putAgent(env, a);
+    return json(r);
+  }
+  m = path.match(/^\/agents\/([\w-]+)\/approve-upline$/);
+  if (m && method === 'POST') {
+    if (!can('act')) return deny();
+    const a = await getAgent(env, m[1]);
+    if (!a?.upline || !a.passedAt) return err(400, 'This agent has no passing result with an upline yet.');
+    if (a.upline.deliveries?.some((d) => d.status === 'sent')) return err(409, 'The report was already sent.');
+    a.upline.verified = true; a.upline.verifiedBy = `admin:${who}`; a.upline.verifiedAt = now();
+    await audit(env, who, 'upline_approved', { email: a.upline.email }, a);
+    const d = await deliver(env, a, origin, who);
     await putAgent(env, a);
     return json({ delivery: d });
   }
@@ -585,11 +803,12 @@ async function handleAdmin(req, env, url) {
   }
   m = path.match(/^\/agents\/([\w-]+)\/reset-code$/);
   if (m && method === 'POST') {
+    if (!can('act')) return deny();
     const a = await getAgent(env, m[1]);
     if (!a) return err(404, 'Agent not found');
     const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
     a.codeHash = await sha256(`${a.id}:${code}`);
-    await audit(env, 'admin', 'access_code_reset', {}, a);
+    await audit(env, who, 'access_code_reset', {}, a);
     await putAgent(env, a);
     return json({ accessCode: code });
   }
@@ -607,6 +826,7 @@ async function handleAdmin(req, env, url) {
     return json({ entries: entries.filter(Boolean) });
   }
 
+  if (path.startsWith('/export') && !can('export')) return deny();
   if (path === '/export.csv' && method === 'GET') {
     const agents = await listAgents(env);
     const head = ['Agent ID', 'Name', 'Email', 'Phone', 'Date joined', 'Registered', 'Lessons signed', 'Final acks', 'Attempts', 'Best score', 'Passed at', 'Upline email', 'Upline verified', 'Delivery status', 'Completed at', 'Active (min)', 'Elapsed (min)', 'Inactive (min)', 'Review flags',
@@ -617,19 +837,20 @@ async function handleAdmin(req, env, url) {
         (s.activeMs / 60000).toFixed(1), (s.elapsedMs / 60000).toFixed(1), (s.inactiveMs / 60000).toFixed(1), s.flags,
         ...Array.from({ length: LESSON_COUNT }, (_, i) => { const l = lessonState(a, i + 1); return [Math.round((l.activeMs || 0) / 1000), Math.round((l.elapsedMs || 0) / 1000), l.ack?.at || '']; }).flat()];
     });
-    await audit(env, 'admin', 'export_csv', { count: rows.length });
+    await audit(env, who, 'export_csv', { count: rows.length });
     return new Response([head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), {
       headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="granite-standard-${now().slice(0, 10)}.csv"` }
     });
   }
   if (path === '/export.json' && method === 'GET') {
     const agents = (await listAgents(env)).map(({ codeHash, ...a }) => a);
-    await audit(env, 'admin', 'export_json', { count: agents.length });
+    await audit(env, who, 'export_json', { count: agents.length });
     return new Response(JSON.stringify({ exportedAt: now(), agents }, null, 2), {
       headers: { 'content-type': 'application/json', 'content-disposition': `attachment; filename="granite-standard-${now().slice(0, 10)}.json"` }
     });
   }
 
+  if ((path === '/content' || path === '/settings') && !can('manage')) return deny();
   if (path === '/content' && method === 'GET') return json({ content: await getContent(env), isDefault: !(await env.DB.get('content')) });
   if (path === '/content' && method === 'PUT') {
     const b = await body(req);
@@ -640,12 +861,12 @@ async function handleAdmin(req, env, url) {
     c.version = `${now().slice(0, 10).replace(/-/g, '.')}-${rid(2)}`;
     await env.DB.put('content', JSON.stringify(c));
     await env.DB.put(`content-history:${now()}`, JSON.stringify(prev));
-    await audit(env, 'admin', 'content_updated', { from: prev.version, to: c.version });
+    await audit(env, who, 'content_updated', { from: prev.version, to: c.version });
     return json({ ok: true, version: c.version });
   }
   if (path === '/content' && method === 'DELETE') {
     await env.DB.delete('content');
-    await audit(env, 'admin', 'content_reset_to_default');
+    await audit(env, who, 'content_reset_to_default');
     return json({ ok: true });
   }
 
@@ -655,7 +876,8 @@ async function handleAdmin(req, env, url) {
     const s = b.settings || {};
     const dir = Array.isArray(s.uplineDirectory) ? s.uplineDirectory.map((u) => ({ name: clean(u.name, 120), email: normEmail(u.email) })).filter((u) => emailOk(u.email)) : [];
     const next = {
-      uplineDirectory: dir, requireDirectory: !!s.requireDirectory,
+      uplineDirectory: dir,
+      uplineVerification: ['email', 'directory', 'none'].includes(s.uplineVerification) ? s.uplineVerification : 'email',
       sitePasscode: clean(s.sitePasscode, 64),
       reportCopyTo: (Array.isArray(s.reportCopyTo) ? s.reportCopyTo : []).map(normEmail).filter(emailOk).slice(0, 10),
       minActiveSecondsPerLesson: Math.max(0, Math.min(3600, Number(s.minActiveSecondsPerLesson) || 0)),
@@ -663,7 +885,7 @@ async function handleAdmin(req, env, url) {
       idleTimeoutSeconds: Math.max(15, Math.min(900, Number(s.idleTimeoutSeconds) || 60))
     };
     await env.DB.put('settings', JSON.stringify(next));
-    await audit(env, 'admin', 'settings_updated', { directorySize: dir.length, requireDirectory: next.requireDirectory, passcodeChanged: next.sitePasscode !== settings.sitePasscode });
+    await audit(env, who, 'settings_updated', { directorySize: dir.length, uplineVerification: next.uplineVerification, passcodeChanged: next.sitePasscode !== settings.sitePasscode });
     return json({ settings: next });
   }
 
