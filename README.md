@@ -40,6 +40,9 @@ Project name `granite-standard`, build command empty, deploy command `npx wrangl
 Every push to `main` then rebuilds the site. Add `ADMIN_PASSWORD`, `RESEND_API_KEY` (and optionally `SITE_PASSCODE`)
 under the Worker's **Settings → Variables and secrets** as type *Secret*. If builds fail within seconds, check
 **Settings → Builds → API token** points at a valid token.
+This project doesn't use preview builds: under **Settings → Builds → Previews Base**, keep *Builds for Preview branches* off
+and set the **Preview command** to `echo skipped` (the default `npx wrangler preview` fails without a `previews` config).
+The secret must be named exactly `SITE_PASSCODE` (not `SITE_PASSWORD`).
 
 To mount it inside the main Granite Financial site, add a Worker route (e.g. `granitefinancial.com/academy/*`) or link to it from the main navigation.
 
