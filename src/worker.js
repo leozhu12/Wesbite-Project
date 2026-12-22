@@ -865,6 +865,20 @@ async function handleAdmin(req, env, url) {
     if (!can('manage')) safe.attempts = (safe.attempts || []).map((x) => ({ ...x, answers: (x.answers || []).map(({ id, correct }) => ({ id, correct })) }));
     return json({ agent: safe, summary: adminSummary(a, settings), flags: engagementFlags(a, settings), totals: totals(a), lessonTitles: content.lessons.map((l) => ({ id: l.id, title: l.title })) });
   }
+  m = path.match(/^\/agents\/([\w-]+)$/);
+  if (m && method === 'DELETE') {
+    // Owner only: permanently removes the agent's record, signatures and attempts.
+    if (!can('manage')) return deny();
+    const a = await getAgent(env, m[1]);
+    if (!a) return err(404, 'Agent not found');
+    if (clean((await body(req)).confirmName, 120).toLowerCase() !== a.name.toLowerCase()) return err(400, 'Type the agent’s full name exactly to confirm.');
+    await env.DB.delete(`agent:${a.id}`);
+    if ((await env.DB.get(`email:${a.email}`)) === a.id) await env.DB.delete(`email:${a.email}`);
+    await env.DB.delete(`alert:${a.id}`);
+    // Their sign-in sessions and any email links stop working because the record is gone.
+    await audit(env, who, 'agent_deleted', { agentId: a.id, name: a.name });
+    return json({ ok: true });
+  }
   m = path.match(/^\/agents\/([\w-]+)\/resend$/);
   if (m && method === 'POST') {
     const a = await getAgent(env, m[1]);

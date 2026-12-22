@@ -127,6 +127,7 @@ async function renderAgent(id) {
     <div class="toolbar"><h2>${esc(a.name)}</h2>${statusBadge(s)}
       <button class="btn btn-ghost" id="report">View report</button>
       ${can('act') ? '<button class="btn btn-ghost" id="code">Reset password</button>' : ''}
+      ${can('manage') ? '<button class="btn btn-ghost" id="del" style="color:var(--red);border-color:#e7b9bd">Delete agent</button>' : ''}
       ${can('act') && unverified ? '<button class="btn btn-ghost" id="approve">Approve upline &amp; send</button>' : ''}
       ${can('act') && a.upline && a.passedAt ? `<button class="btn btn-dark" id="resend" style="padding:10px 16px">${unverified && s.awaitingConfirmation ? 'Resend confirmation email' : 'Resend upline report'}</button>` : ''}</div>
     <div class="two">
@@ -168,6 +169,12 @@ async function renderAgent(id) {
     if (!confirm(`Reset the password for ${a.name}? Their current password stops working and they're signed out everywhere.\n\nTip: agents can also reset it themselves with "Forgot password?" on the sign-in screen.`)) return;
     const r = await api(`/agents/${id}/reset-password`, { method: 'POST' });
     alert(`Temporary password for ${a.name}:\n\n${r.password}\n\nSend it to them privately. They sign in with their email and this password, then must choose their own. It is shown only once.`);
+  });
+  $('#del') && ($('#del').onclick = async () => {
+    const typed = prompt(`Permanently delete ${a.name}?\n\nThis removes their account, lesson signatures, exam attempts and report history. It can't be undone. Export a copy first if you might need it.\n\nType their full name to confirm:  ${a.name}`);
+    if (typed === null) return;
+    try { await api(`/agents/${id}`, { method: 'DELETE', body: { confirmName: typed.trim() } }); toast(`${a.name} deleted.`); location.hash = 'agents'; }
+    catch (er) { toast(er.message); }
   });
   $('#approve') && ($('#approve').onclick = async () => {
     if (!confirm(`Approve ${a.upline.email} as ${a.name}'s upline and send the report now?`)) return;

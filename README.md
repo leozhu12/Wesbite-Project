@@ -59,6 +59,7 @@ and is not behind the passcode. Local dev uses `granite` (see `.dev.vars.example
 
 ## Leadership roles
 - **Owner**: signs in with the `ADMIN_PASSWORD` secret (email field left blank). Sees everything, including the Course CMS / answer key and Settings, and manages staff.
+- **Owner** can also permanently delete an agent (dashboard → agent → Delete agent, type their name to confirm); the audit trail records it.
 - **Manager**: own email + password. Agent records, resend reports, approve uplines, reset agent passwords, exports.
 - **Viewer**: own email + password. Read-only: agents, delivery alerts, audit trail.
 
