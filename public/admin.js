@@ -126,7 +126,7 @@ async function renderAgent(id) {
     <a class="back" href="#agents">← All agents</a>
     <div class="toolbar"><h2>${esc(a.name)}</h2>${statusBadge(s)}
       <button class="btn btn-ghost" id="report">View report</button>
-      ${can('act') ? '<button class="btn btn-ghost" id="code">Reset access code</button>' : ''}
+      ${can('act') ? '<button class="btn btn-ghost" id="code">Reset password</button>' : ''}
       ${can('act') && unverified ? '<button class="btn btn-ghost" id="approve">Approve upline &amp; send</button>' : ''}
       ${can('act') && a.upline && a.passedAt ? `<button class="btn btn-dark" id="resend" style="padding:10px 16px">${unverified && s.awaitingConfirmation ? 'Resend confirmation email' : 'Resend upline report'}</button>` : ''}</div>
     <div class="two">
@@ -165,9 +165,9 @@ async function renderAgent(id) {
     const w = window.open('', '_blank'); w.document.write(html); w.document.close();
   };
   $('#code') && ($('#code').onclick = async () => {
-    if (!confirm(`Reset the access code for ${a.name}? Their old code stops working.`)) return;
-    const r = await api(`/agents/${id}/reset-code`, { method: 'POST' });
-    alert(`New access code for ${a.name}: ${r.accessCode}\n\nShare it with the agent directly.`);
+    if (!confirm(`Reset the password for ${a.name}? Their current password stops working and they're signed out everywhere.\n\nTip: agents can also reset it themselves with "Forgot password?" on the sign-in screen.`)) return;
+    const r = await api(`/agents/${id}/reset-password`, { method: 'POST' });
+    alert(`Temporary password for ${a.name}:\n\n${r.password}\n\nSend it to them privately. They sign in with their email and this password, then must choose their own. It is shown only once.`);
   });
   $('#approve') && ($('#approve').onclick = async () => {
     if (!confirm(`Approve ${a.upline.email} as ${a.name}'s upline and send the report now?`)) return;
@@ -261,7 +261,7 @@ async function renderSettings() {
     </div>
     <button class="btn btn-dark btn-block" style="max-width:280px">Save settings</button></form>
     <div class="card" style="margin-top:22px" id="staff"><h3>Staff accounts</h3>
-      <p>Give managers their own login instead of sharing the owner password. <strong>Managers</strong> can view agents, resend reports, approve uplines, reset access codes and export. <strong>Viewers</strong> can only look at agents, alerts and the audit trail. Only the owner sees the Course CMS, the answer key, Settings and this list.</p>
+      <p>Give managers their own login instead of sharing the owner password. <strong>Managers</strong> can view agents, resend reports, approve uplines, reset agent passwords and export. <strong>Viewers</strong> can only look at agents, alerts and the audit trail. Only the owner sees the Course CMS, the answer key, Settings and this list.</p>
       <div id="staffList" class="mini" style="margin-top:12px">Loading…</div>
       <form class="staff-add" id="addStaff">
         <label class="field"><span>Name</span><input class="input" name="name" autocomplete="off"></label>

@@ -79,13 +79,19 @@ async function audit(env, actor, action, detail = {}, agent = null) {
 async function sessionAgent(req, env) {
   const token = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
   if (!token) return null;
-  const id = await env.DB.get(`sess:${await sha256(token)}`);
-  return id ? getAgent(env, id) : null;
+  const raw = await env.DB.get(`sess:${await sha256(token)}`);
+  if (!raw) return null;
+  let id = raw, at = '';
+  if (raw.startsWith('{')) { try { ({ id, at } = JSON.parse(raw)); } catch { return null; } }
+  const agent = await getAgent(env, id);
+  // A password change or reset signs out every session created before it.
+  if (agent?.pwChangedAt && (!at || at < agent.pwChangedAt)) return null;
+  return agent;
 }
 // Leadership roles. owner = the ADMIN_PASSWORD holder; staff accounts are created by the owner.
 const PERMS = {
   owner: ['view', 'act', 'export', 'manage'], // everything, incl. Course CMS / answer key, settings, staff
-  manager: ['view', 'act', 'export'], // agent records, resend reports, reset access codes, exports
+  manager: ['view', 'act', 'export'], // agent records, resend reports, reset agent passwords, exports
   viewer: ['view'] // read-only: agents, delivery alerts, audit trail
 };
 const ROLES = ['manager', 'viewer'];
@@ -114,9 +120,26 @@ function tempPassword() {
 }
 async function newSession(env, agentId) {
   const token = rid(24);
-  await env.DB.put(`sess:${await sha256(token)}`, agentId, { expirationTtl: SESSION_TTL });
+  await env.DB.put(`sess:${await sha256(token)}`, JSON.stringify({ id: agentId, at: now() }), { expirationTtl: SESSION_TTL });
   return token;
 }
+const PW_MIN = 8;
+const pwProblem = (pw) => typeof pw !== 'string' || pw.length < PW_MIN ? `Use at least ${PW_MIN} characters for your password.` : pw.length > 200 ? 'That password is too long.' : null;
+async function setAgentPassword(agent, password, { temporary = false } = {}) {
+  agent.pwSalt = rid(16);
+  agent.pwHash = await hashPassword(password, agent.pwSalt);
+  agent.pwTemp = temporary;
+  agent.pwChangedAt = now();
+  delete agent.codeHash; // access codes are retired once a password exists
+}
+// Wrong-guess limiter shared by agent sign-in and password-reset requests.
+async function tooMany(env, req, kind, limit) {
+  const key = `${kind}:${await sha256(req.headers.get('cf-connecting-ip') || 'local')}`;
+  const n = Number(await env.DB.get(key)) || 0;
+  return { blocked: n >= limit, hit: () => env.DB.put(key, String(n + 1), { expirationTtl: 900 }) };
+}
+const SECRET_FIELDS = ['codeHash', 'pwHash', 'pwSalt'];
+const stripSecrets = (a) => Object.fromEntries(Object.entries(a).filter(([k]) => !SECRET_FIELDS.includes(k)));
 
 // ---------- progress / gating ----------
 function lessonState(agent, n) {
@@ -154,7 +177,8 @@ function publicAgent(a) {
     attempts: (a.attempts || []).map((t) => ({ at: t.at, score: t.score, total: t.total })),
     passedAt: a.passedAt || null,
     upline: a.upline ? uplineState(a.upline, lastDelivery) : null,
-    completedAt: a.completedAt || null
+    completedAt: a.completedAt || null,
+    needsPassword: !a.pwHash || !!a.pwTemp // must choose a password (old access-code account or temporary password)
   };
 }
 
@@ -408,29 +432,83 @@ async function handleApi(req, env, url) {
     if (!emailOk(email)) return err(400, 'Enter a valid email address.');
     if (phone.replace(/\D/g, '').length < 10) return err(400, 'Enter a valid phone number.');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateJoined)) return err(400, 'Enter the date you joined.');
-    if (await env.DB.get(`email:${email}`)) return err(409, 'That email is already registered. Sign in with your access code instead.');
+    const problem = pwProblem(b.password);
+    if (problem) return err(400, problem);
+    if (b.confirm !== undefined && b.confirm !== b.password) return err(400, 'The two passwords do not match.');
+    if (await env.DB.get(`email:${email}`)) return err(409, 'That email is already registered. Sign in instead, or use “Forgot password?”.');
     const id = `GF-${rid(4).toUpperCase()}`;
-    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
     const content = await getContent(env);
     const agent = {
       id, firstName, lastName, name: `${firstName} ${lastName}`, email, phone, dateJoined,
-      codeHash: await sha256(`${id}:${code}`), createdAt: now(), courseVersion: content.version,
+      createdAt: now(), courseVersion: content.version,
       lessons: {}, finalAcks: {}, attempts: [], audit: []
     };
+    await setAgentPassword(agent, b.password);
     await audit(env, id, 'registered', { email }, agent);
     await putAgent(env, agent);
     await env.DB.put(`email:${email}`, id);
     const token = await newSession(env, id);
-    return json({ token, accessCode: code, agent: publicAgent(agent) });
+    return json({ token, agent: publicAgent(agent) });
   }
 
   if (path === '/login' && method === 'POST') {
+    const limit = await tooMany(env, req, 'loginfail', 10);
+    if (limit.blocked) return err(429, 'Too many failed sign-ins. Wait 15 minutes, or use “Forgot password?”.');
     const b = await body(req);
-    const email = normEmail(b.email), code = clean(b.code, 6);
+    const email = normEmail(b.email), password = String(b.password ?? b.code ?? '');
     const id = await env.DB.get(`email:${email}`);
     const agent = id && (await getAgent(env, id));
-    if (!agent || !safeEqual(agent.codeHash, await sha256(`${agent.id}:${code}`))) return err(401, 'Email or access code is incorrect.');
+    let ok = false;
+    if (agent?.pwHash) ok = safeEqual(await hashPassword(password, agent.pwSalt), agent.pwHash);
+    else if (agent?.codeHash) ok = safeEqual(agent.codeHash, await sha256(`${agent.id}:${password.trim()}`)); // accounts made before passwords
+    if (!ok) { await limit.hit(); return err(401, 'Email or password is incorrect.'); }
     await audit(env, agent.id, 'signed_in', {}, agent);
+    await putAgent(env, agent);
+    return json({ token: await newSession(env, agent.id), agent: publicAgent(agent) });
+  }
+
+  if (path === '/forgot' && method === 'POST') {
+    const limit = await tooMany(env, req, 'forgot', 5);
+    if (limit.blocked) return err(429, 'Too many reset requests. Wait 15 minutes and try again.');
+    await limit.hit();
+    const email = normEmail((await body(req)).email);
+    const id = emailOk(email) && (await env.DB.get(`email:${email}`));
+    const agent = id && (await getAgent(env, id));
+    if (agent) {
+      const token = rid(24);
+      await env.DB.put(`pwreset:${await sha256(token)}`, agent.id, { expirationTtl: 3600 });
+      const link = `${origin}/#/reset/${token}`;
+      const r = await sendEmail(env, agent.email, {
+        subject: 'Reset your Granite Standard password',
+        html: `<!doctype html><html><body style="margin:0;background:#eef2f7;font-family:Arial,Helvetica,sans-serif;color:#13233d"><div style="max-width:560px;margin:0 auto;padding:28px 16px">
+<div style="background:#0f2340;color:#fff;padding:20px 24px;border-top:4px solid #b3262f"><div style="font-size:12px;letter-spacing:2px;opacity:.75">GRANITE FINANCIAL</div><div style="font-size:20px;font-weight:700;margin-top:4px">Reset your password</div></div>
+<div style="background:#fff;padding:22px 24px;font-size:15px;line-height:1.55"><p>Hi ${esc(agent.firstName)}, we got a request to reset your password for The Granite Standard.</p>
+<p style="margin:26px 0"><a href="${link}" style="background:#b3262f;color:#fff;text-decoration:none;padding:13px 22px;border-radius:8px;font-weight:700;display:inline-block">Choose a new password</a></p>
+<p style="font-size:13px;color:#5b6b82">The link works for 1 hour. If you didn’t ask for this, ignore this email; your password stays the same.</p></div></div></body></html>`,
+        text: `Hi ${agent.firstName}, reset your Granite Standard password here (link works for 1 hour):\n${link}\n\nIf you didn't ask for this, ignore this email.`
+      });
+      await audit(env, agent.id, r.ok ? 'password_reset_requested' : 'password_reset_email_failed', r.ok ? {} : { error: r.error }, agent);
+      await putAgent(env, agent);
+      // Test mode only (MAIL_MODE=log): nothing is emailed, so return the link for trying the flow.
+      if (env.MAIL_MODE === 'log') return json({ ok: true, testLink: `/#/reset/${token}` });
+    }
+    // Same answer whether or not the email is registered, so the form can't be used to look up agents.
+    return json({ ok: true });
+  }
+
+  if (path === '/reset' && method === 'POST') {
+    const b = await body(req);
+    const t = String(b.token || '');
+    const key = /^[0-9a-f]{48}$/.test(t) ? `pwreset:${await sha256(t)}` : null;
+    const id = key && (await env.DB.get(key));
+    const agent = id && (await getAgent(env, id));
+    if (!agent) return err(400, 'This reset link has expired or was already used. Request a new one from the sign-in screen.');
+    const problem = pwProblem(b.password);
+    if (problem) return err(400, problem);
+    if (b.confirm !== undefined && b.confirm !== b.password) return err(400, 'The two passwords do not match.');
+    await env.DB.delete(key);
+    await setAgentPassword(agent, b.password);
+    await audit(env, agent.id, 'password_reset', {}, agent);
     await putAgent(env, agent);
     return json({ token: await newSession(env, agent.id), agent: publicAgent(agent) });
   }
@@ -446,6 +524,20 @@ async function handleApi(req, env, url) {
   }
 
   if (path === '/me' && method === 'GET') return json({ agent: publicAgent(agent) });
+
+  if (path === '/password' && method === 'POST') {
+    const b = await body(req);
+    const forced = !agent.pwHash || agent.pwTemp; // just signed in with an old access code or a temporary password
+    if (!forced && !safeEqual(await hashPassword(String(b.current || ''), agent.pwSalt), agent.pwHash)) return err(400, 'Your current password is incorrect.');
+    const problem = pwProblem(b.password);
+    if (problem) return err(400, problem);
+    if (b.confirm !== undefined && b.confirm !== b.password) return err(400, 'The two passwords do not match.');
+    await setAgentPassword(agent, b.password);
+    await audit(env, agent.id, 'password_changed', {}, agent);
+    await putAgent(env, agent);
+    // Other devices are signed out; this one gets a fresh session.
+    return json({ token: await newSession(env, agent.id), agent: publicAgent(agent) });
+  }
 
   const canOpenLesson = (n) => n === 1 || !!lessonState(agent, n - 1).ack;
 
@@ -768,7 +860,7 @@ async function handleAdmin(req, env, url) {
     const a = await getAgent(env, m[1]);
     if (!a) return err(404, 'Agent not found');
     const content = await getContent(env);
-    const { codeHash, ...safe } = a;
+    const safe = stripSecrets(a);
     // Only the owner sees which letters an agent chose: together with right/wrong they reveal the answer key.
     if (!can('manage')) safe.attempts = (safe.attempts || []).map((x) => ({ ...x, answers: (x.answers || []).map(({ id, correct }) => ({ id, correct })) }));
     return json({ agent: safe, summary: adminSummary(a, settings), flags: engagementFlags(a, settings), totals: totals(a), lessonTitles: content.lessons.map((l) => ({ id: l.id, title: l.title })) });
@@ -801,16 +893,16 @@ async function handleAdmin(req, env, url) {
     const r = buildReport(a, await getContent(env), settings, origin);
     return new Response(r.html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
-  m = path.match(/^\/agents\/([\w-]+)\/reset-code$/);
+  m = path.match(/^\/agents\/([\w-]+)\/reset-password$/);
   if (m && method === 'POST') {
     if (!can('act')) return deny();
     const a = await getAgent(env, m[1]);
     if (!a) return err(404, 'Agent not found');
-    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-    a.codeHash = await sha256(`${a.id}:${code}`);
-    await audit(env, who, 'access_code_reset', {}, a);
+    const password = tempPassword();
+    await setAgentPassword(a, password, { temporary: true }); // they must choose their own at next sign-in
+    await audit(env, who, 'password_reset_by_leadership', {}, a);
     await putAgent(env, a);
-    return json({ accessCode: code });
+    return json({ password });
   }
 
   if (path === '/alerts' && method === 'GET') {
@@ -843,7 +935,7 @@ async function handleAdmin(req, env, url) {
     });
   }
   if (path === '/export.json' && method === 'GET') {
-    const agents = (await listAgents(env)).map(({ codeHash, ...a }) => a);
+    const agents = (await listAgents(env)).map(stripSecrets);
     await audit(env, who, 'export_json', { count: agents.length });
     return new Response(JSON.stringify({ exportedAt: now(), agents }, null, 2), {
       headers: { 'content-type': 'application/json', 'content-disposition': `attachment; filename="granite-standard-${now().slice(0, 10)}.json"` }

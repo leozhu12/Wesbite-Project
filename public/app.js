@@ -226,12 +226,12 @@ function openAuth(mode = 'register') {
   const draw = (m) => {
     const today = new Date().toISOString().slice(0, 10);
     modal.innerHTML = `
-      <h2 id="auth-title">${m === 'register' ? 'Welcome! Let’s get you started.' : 'Welcome back.'}</h2>
-      <p class="sub">${m === 'register' ? 'Create your account — your progress saves automatically and your upline receives your completion report at the end.' : 'Sign in with your email and the 6-digit access code you received when you registered.'}</p>
-      <div class="tabs" role="tablist">
+      <h2 id="auth-title">${m === 'register' ? 'Welcome! Let’s get you started.' : m === 'forgot' ? 'Reset your password' : 'Welcome back.'}</h2>
+      <p class="sub">${m === 'register' ? 'Create your account — your progress saves automatically and your upline receives your completion report at the end.' : m === 'forgot' ? 'Enter the email you registered with and we’ll send you a link to choose a new password.' : 'Sign in with your email and password.'}</p>
+      ${m === 'forgot' ? '' : `<div class="tabs" role="tablist">`}
         <button role="tab" aria-selected="${m === 'register'}" data-m="register">Register</button>
         <button role="tab" aria-selected="${m === 'login'}" data-m="login">Sign in</button>
-      </div>
+      ${m === 'forgot' ? '' : '</div>'}
       <form novalidate>
         ${m === 'register' ? `
         <div class="row2">
@@ -242,11 +242,18 @@ function openAuth(mode = 'register') {
         <div class="row2">
           <label class="field"><span>Phone</span><input class="input" name="phone" type="tel" autocomplete="tel" required></label>
           <label class="field"><span>Date joined</span><input class="input" name="dateJoined" type="date" value="${today}" max="${today}" required></label>
-        </div>` : `
+        </div>
+        <div class="row2">
+          <label class="field"><span>Password <small class="mini">(8+ characters)</small></span><input class="input" name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+          <label class="field"><span>Confirm password</span><input class="input" name="confirm" type="password" autocomplete="new-password" required></label>
+        </div>` : m === 'forgot' ? `
+        <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" required></label>` : `
         <label class="field"><span>Email</span><input class="input" name="email" type="email" autocomplete="email" required></label>
-        <label class="field"><span>Access code</span><input class="input" name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required></label>`}
+        <label class="field"><span>Password</span><input class="input" name="password" type="password" autocomplete="current-password" required></label>
+        <p class="mini" style="margin:-4px 0 12px;text-align:right"><button type="button" class="link-btn" data-m="forgot">Forgot password?</button></p>`}
         <div class="form-error" hidden></div>
-        <button class="btn btn-red btn-block" type="submit">${m === 'register' ? 'Get Started' : 'Sign in'}</button>
+        <button class="btn btn-red btn-block" type="submit">${m === 'register' ? 'Get Started' : m === 'forgot' ? 'Send reset link' : 'Sign in'}</button>
+        ${m === 'forgot' ? '<p class="mini" style="text-align:center;margin-top:12px"><button type="button" class="link-btn" data-m="login">Back to sign in</button></p>' : ''}
       </form>`;
     modal.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => draw(b.dataset.m));
     const form = $('form', modal);
@@ -256,17 +263,23 @@ function openAuth(mode = 'register') {
       const errBox = $('.form-error', form), btn = $('button[type=submit]', form);
       errBox.hidden = true; btn.disabled = true;
       try {
-        const data = await api(m === 'register' ? '/register' : '/login', { method: 'POST', body: Object.fromEntries(new FormData(form)) });
-        S.token = data.token; localStorage.setItem('gs_token', data.token);
-        if (m === 'register') {
+        const fields = Object.fromEntries(new FormData(form));
+        if (m === 'register' && fields.password !== fields.confirm) throw new Error('The two passwords do not match.');
+        if (m === 'forgot') {
+          const r = await api('/forgot', { method: 'POST', body: { email: fields.email } });
           modal.innerHTML = `
-            <h2>Save your access code</h2>
-            <p class="sub">Use it with your email to sign in on another phone or computer. Screenshot it or write it down — it is shown only once.</p>
-            <div class="code-box" aria-label="Access code">${esc(data.accessCode)}</div>
-            <p class="sub" style="margin-bottom:16px">Agent ID: <b>${esc(data.agent.id)}</b></p>
-            <button class="btn btn-dark btn-block" id="go">I saved it — start Lesson 1</button>`;
-          $('#go', modal).onclick = () => { close(); location.hash = '#/start'; };
-        } else { close(); location.hash = nextRoute(); }
+            <h2>Check your email</h2>
+            <p class="sub">If <strong>${esc(fields.email)}</strong> is registered, we’ve sent a link to choose a new password. It works for 1 hour — check your spam folder too.</p>
+            ${r.testLink ? `<div class="card warn" style="margin-bottom:14px"><p class="mini">Test mode — emails aren’t really sent. <a href="${esc(r.testLink)}" id="tl">Open the reset link</a></p></div>` : ''}
+            <button class="btn btn-dark btn-block" id="done">OK</button>`;
+          $('#done', modal).onclick = close;
+          $('#tl', modal) && ($('#tl', modal).onclick = () => close());
+          return;
+        }
+        const data = await api(m === 'register' ? '/register' : '/login', { method: 'POST', body: fields });
+        S.token = data.token; localStorage.setItem('gs_token', data.token);
+        close();
+        goTo(m === 'register' ? '#/start' : nextRoute());
       } catch (er) { errBox.textContent = er.message; errBox.hidden = false; btn.disabled = false; }
     };
   };
@@ -300,7 +313,7 @@ function shell(route, inner) {
         <div class="nav-group"><h4>Finish</h4>${navItem({ href: '#/upline', label: 'Upline Report', state: delivered() ? 'done' : a.passedAt ? '' : 'locked', active: route === 'upline' || route === 'complete' })}</div>
       </nav>
       <div class="side-foot">
-        <div class="who">Logged in as ${esc(a.name)} <button class="link-btn" id="logout">Not you?</button></div>
+        <div class="who">Logged in as ${esc(a.name)} <button class="link-btn" id="logout">Not you?</button> · <a class="link-btn" href="#/account">Password</a></div>
         <div>Your progress ${stepsDone()}/${TOTAL_STEPS} steps</div>
         <div class="progress" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div>
         <div>Complete each step in order. Your progress saves automatically to your account.</div>
@@ -751,13 +764,62 @@ function renderComplete() {
 }
 
 // ---------- router ----------
+// ---------- passwords ----------
+function passwordForm({ withCurrent, button }) {
+  return `
+      ${withCurrent ? '<label class="field"><span>Current password</span><input class="input" type="password" name="current" autocomplete="current-password"></label>' : ''}
+      <label class="field"><span>New password <small class="mini">(8+ characters)</small></span><input class="input" type="password" name="password" autocomplete="new-password" minlength="8"></label>
+      <label class="field"><span>Confirm new password</span><input class="input" type="password" name="confirm" autocomplete="new-password"></label>
+      <div class="form-error" hidden></div>
+      <button class="btn btn-dark btn-block" type="submit">${button}</button>`;
+}
+const goTo = (target) => { if (location.hash === target) render(); else location.hash = target; };
+function bindPasswordForm(f, send, after) {
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const eb = $('.form-error', f), btn = $('button[type=submit]', f);
+    eb.hidden = true;
+    const v = Object.fromEntries(new FormData(f));
+    if (v.password !== v.confirm) { eb.textContent = 'The two passwords do not match.'; eb.hidden = false; return; }
+    btn.disabled = true;
+    try {
+      const data = await send(v);
+      S.token = data.token; localStorage.setItem('gs_token', data.token); // save the new session before anything else loads
+      after();
+    } catch (er) { eb.textContent = er.message; eb.hidden = false; btn.disabled = false; }
+  };
+}
+function renderAccount(forced) {
+  const head = `<div class="step-eyebrow">${forced ? 'One quick step' : 'Your account'}</div><h1 class="page-title">${forced ? 'Choose Your Password.' : 'Change Your Password.'}</h1>`;
+  shell('account', head + `
+    <p class="page-sub">${forced
+      ? 'Sign-in now uses a password instead of an access code (or you were given a temporary one). Choose a password you’ll use from now on — your progress is safe.'
+      : 'Changing your password signs you out on your other devices.'}</p>
+    <form class="card ack-card" id="pw" novalidate style="max-width:520px">${passwordForm({ withCurrent: !forced, button: forced ? 'Save password and continue' : 'Change password' })}</form>`);
+  bindPasswordForm($('#pw'), (v) => api('/password', { method: 'POST', body: v }),
+    () => { toast('Password saved.'); goTo(forced ? nextRoute() : '#/start'); });
+}
+function renderReset(token) {
+  app.innerHTML = `
+    <div class="gate"><div class="gate-bg"></div>
+      <form class="gate-card" id="rs" novalidate style="text-align:left">
+        <h1 style="text-align:center">Choose a new password</h1>
+        <p class="sub" style="text-align:center">You’ll be signed in right after.</p>
+        ${passwordForm({ withCurrent: false, button: 'Save new password' })}
+      </form></div>`;
+  bindPasswordForm($('#rs'), (v) => api('/reset', { method: 'POST', body: { token, ...v } }),
+    () => { toast('Password saved — you’re signed in.'); goTo(nextRoute()); });
+}
+
 async function render() {
   stopNarration();
   const hash = location.hash.replace(/^#\/?/, '');
   const [route, param] = hash.split('/');
   if (tracker.lesson && !(route === 'lesson' && Number(param) === tracker.lesson)) await tracker.stop();
+  if (route === 'reset') { renderReset(param); return; }
   if (!route) { renderLanding(); return; }
   if (!S.agent) { location.hash = '#/'; renderLanding(); openAuth('login'); return; }
+  if (S.agent.needsPassword) { renderAccount(true); return; }
   if (route !== 'exam') { S.exam = null; S.examResult = null; }
   switch (route) {
     case 'start': renderStart(); break;
@@ -770,6 +832,7 @@ async function render() {
     case 'exam': renderExam(); break;
     case 'upline': renderUpline(); break;
     case 'complete': renderComplete(); break;
+    case 'account': renderAccount(false); break;
     default: location.hash = '#/';
   }
   $('#main')?.focus({ preventScroll: true });

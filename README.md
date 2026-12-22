@@ -4,7 +4,7 @@ The agent onboarding module from the *Granite Financial Integrated Agent Academy
 It's laid out like the Vault Academy portal (dark sidebar of steps, one focused column, numbered steps, action cards)
 in Granite's navy / white / red branding, and it follows the spec's mandatory order:
 
-1. **Register**: name, email, phone, date joined. The agent gets a 6-digit access code so they can resume on any device.
+1. **Register**: name, email, phone, date joined and a password (8+ characters), so they can resume on any device. **Forgot password?** emails a 1-hour reset link; leadership can also issue a temporary password that the agent must replace at next sign-in. Wrong passwords are limited to 10 per 15 minutes.
 2. **Lessons 1–10, in order.** Each lesson shows one short block at a time with **Continue**, then a knowledge check, then initials, an "I have reviewed and understand" checkbox and an e-signature. The server records the date and time.
 3. **Final acknowledgments**: the Operating Standard, then the separate Discord acknowledgment.
 4. **25-question exam** (unlocks only after all 12 signatures): one question at a time, randomized order, **25/25 required**, unlimited retakes. Missed questions explain the standard and link back to the lesson. Grading happens on the server, and the answer key never reaches the browser.
@@ -59,7 +59,7 @@ and is not behind the passcode. Local dev uses `granite` (see `.dev.vars.example
 
 ## Leadership roles
 - **Owner**: signs in with the `ADMIN_PASSWORD` secret (email field left blank). Sees everything, including the Course CMS / answer key and Settings, and manages staff.
-- **Manager**: own email + password. Agent records, resend reports, approve uplines, reset access codes, exports.
+- **Manager**: own email + password. Agent records, resend reports, approve uplines, reset agent passwords, exports.
 - **Viewer**: own email + password. Read-only: agents, delivery alerts, audit trail.
 
 The owner adds staff under **Settings → Staff accounts**; each gets a one-time temporary password and changes it under **My password**.
